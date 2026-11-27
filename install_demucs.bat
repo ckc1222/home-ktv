@@ -9,9 +9,11 @@ echo ====================================================
 
 if not exist ".venv\Scripts\python.exe" (
     echo 📦 建立 Python 虛擬環境 ^(.venv^)...
-    python -m venv .venv
+    set "PY_CMD=python"
+    where python3.12 >nul 2>&1 && set "PY_CMD=python3.12"
+    !PY_CMD! -m venv .venv
     if errorlevel 1 (
-        echo ❌ 找不到 Python！請先安裝 Python 3.10+ 並勾選 "Add Python to PATH"。
+        echo ❌ 找不到 Python！請先安裝 Python 3.10~3.14 並勾選 "Add Python to PATH"。
         pause
         exit /b 1
     )
@@ -24,10 +26,10 @@ python -m pip install --upgrade pip
 where nvidia-smi >nul 2>&1
 if %errorlevel% equ 0 (
     echo 🚀 偵測到 NVIDIA 獨立顯卡！正在安裝 CUDA GPU 加速版 PyTorch...
-    pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+    python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
 )
 
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
 if not exist "bin" mkdir bin
 if not exist "cache" mkdir cache

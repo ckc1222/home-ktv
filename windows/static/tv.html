@@ -1,0 +1,1602 @@
+<!DOCTYPE html>
+<!--
+  Home KTV 電視／電腦大螢幕播放端介面 (/tv)
+  主要功能：
+  1. 雙引擎播放：未快取前以 YouTube IFrame 秒播，快取完成後無縫切換至本地 MP4 與 AI 分離雙軌（純伴奏 + 獨立人聲導唱）。
+  2. WebAudio 音訊處理：提供即時升降 Key（±6 半音）、低延遲麥克風收音直通、KTV 大廳迴音混響、即時音量表與裝置切換。
+  3. 透過 WebSocket 與手機點歌台即時同步歌單、互動音效／彈幕特效，並支援全螢幕與快捷鍵控制。
+-->
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>📺 家庭 KTV 電視播放端 (Windows PC / HDMI 大螢幕)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #05060a;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+    }
+    #videoPlayer {
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      background: #000;
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 3;
+    }
+    #ytIframeContainer {
+      width: 100vw;
+      height: 100vh;
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 2;
+      background: #000;
+    }
+    #ytIframeContainer iframe {
+      width: 100vw;
+      height: 100vh;
+      border: none;
+    }
+    .hidden { display: none !important; }
+    .invisible { visibility: hidden; pointer-events: none; }
+
+    /* 待機歡迎畫面 */
+    #idleScreen {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      background: radial-gradient(circle at center, #261042 0%, #070810 70%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 32px;
+    }
+    .idle-title {
+      font-size: 3.4rem;
+      font-weight: 900;
+      background: linear-gradient(90deg, #ff2e93, #00e5ff);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 14px;
+    }
+    .idle-sub {
+      font-size: 1.35rem;
+      color: #c3cbe0;
+      margin-bottom: 28px;
+    }
+
+    /* 解鎖 Chrome 自動播放聲音按鈕 */
+    #unlockAudioBtn {
+      position: absolute;
+      bottom: 36px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 50;
+      background: linear-gradient(135deg, #ff2e93, #ff6b00);
+      color: #fff;
+      border: 2px solid #fff;
+      padding: 16px 34px;
+      border-radius: 999px;
+      font-size: 1.25rem;
+      font-weight: 900;
+      cursor: pointer;
+      box-shadow: 0 10px 35px rgba(255, 46, 147, 0.75);
+      animation: pulseBtn 1.5s infinite ease-in-out;
+    }
+    @keyframes pulseBtn {
+      0%, 100% { transform: translateX(-50%) scale(1); }
+      50% { transform: translateX(-50%) scale(1.06); }
+    }
+
+    /* 頂部 KTV 包廂狀態列 */
+    .osd-top {
+      position: absolute;
+      top: 20px;
+      left: 28px;
+      right: 28px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+    .osd-pill {
+      background: rgba(10, 12, 20, 0.78);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 10px 20px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 0.98rem;
+      font-weight: 700;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    }
+    .status-badge {
+      padding: 4px 12px;
+      border-radius: 99px;
+      font-size: 0.85rem;
+      background: rgba(255, 46, 147, 0.25);
+      border: 1px solid #ff2e93;
+      color: #ff9ec9;
+    }
+
+    /* 左下角 KTV 麥克風混音面板 */
+    .mic-card {
+      position: absolute;
+      bottom: 24px;
+      left: 24px;
+      z-index: 35;
+      background: rgba(12, 15, 26, 0.92);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 46, 147, 0.45);
+      border-radius: 18px;
+      padding: 14px 16px;
+      width: 360px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.65);
+      transition: all 0.2s ease;
+    }
+    .mic-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mic-toggle-btn {
+      flex: 1;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 46, 147, 0.5);
+      background: rgba(255, 46, 147, 0.18);
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.92rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .mic-toggle-btn.active {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-color: #fff;
+      box-shadow: 0 0 18px rgba(16, 185, 129, 0.65);
+    }
+    .mic-expand-btn {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #c3cbe0;
+      border-radius: 10px;
+      padding: 8px 10px;
+      cursor: pointer;
+      font-size: 0.8rem;
+    }
+    .meter-wrap {
+      height: 8px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 99px;
+      overflow: hidden;
+      margin-top: 10px;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #10b981, #00e5ff, #ff2e93);
+      transition: width 0.05s linear;
+    }
+    .mic-details {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.8rem;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .slider-row input[type="range"] {
+      flex: 1;
+      accent-color: #ff2e93;
+    }
+    .device-select {
+      width: 100%;
+      background: #181d2c;
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+    }
+    .raw-mode-banner {
+      background: rgba(16, 185, 129, 0.16);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      padding: 8px 10px;
+      border-radius: 10px;
+      color: #a7f3d0;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+
+    /* 右下角手機掃碼點歌 QR Code */
+    .qr-card {
+      position: absolute;
+      bottom: 24px;
+      right: 24px;
+      z-index: 25;
+      background: rgba(12, 15, 26, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      border-radius: 18px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+    }
+    .qr-card img {
+      width: 84px;
+      height: 84px;
+      border-radius: 8px;
+      background: #fff;
+      padding: 4px;
+    }
+    .qr-text {
+      font-size: 0.85rem;
+      line-height: 1.45;
+    }
+    .qr-url {
+      color: #00e5ff;
+      font-weight: 800;
+      font-size: 0.92rem;
+    }
+
+    /* 彈幕與特效層 */
+    #fxLayer {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .barrage-item {
+      position: absolute;
+      white-space: nowrap;
+      font-size: 2.2rem;
+      font-weight: 900;
+      color: #fff;
+      text-shadow: 0 0 12px #ff2e93, 2px 2px 4px #000;
+      animation: flyLeft 8s linear forwards;
+    }
+    @keyframes flyLeft {
+      from { transform: translateX(105vw); }
+      to { transform: translateX(-120%); }
+    }
+    .reaction-burst {
+      position: absolute;
+      bottom: 15%;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(255, 46, 147, 0.9);
+      border: 2px solid #fff;
+      padding: 16px 36px;
+      border-radius: 999px;
+      font-size: 2rem;
+      font-weight: 900;
+      box-shadow: 0 0 40px rgba(255, 46, 147, 0.8);
+      animation: popUp 2.6s ease-out forwards;
+    }
+    @keyframes popUp {
+      0% { opacity: 0; transform: translate(-50%, 40px) scale(0.7); }
+      15% { opacity: 1; transform: translate(-50%, 0) scale(1.06); }
+      80% { opacity: 1; transform: translate(-50%, -15px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -45px) scale(0.9); }
+    }
+
+    #centerToast {
+      position: absolute;
+      top: 90px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 40;
+      background: rgba(0, 229, 255, 0.92);
+      color: #05060a;
+      font-weight: 900;
+      font-size: 1.3rem;
+      padding: 10px 28px;
+      border-radius: 99px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <!-- 頂部包廂跑馬燈與快捷控制列 -->
+  <div class="osd-top">
+    <div class="osd-pill" style="pointer-events:auto;">
+      <span id="osdNow">🎤 等待點歌中...</span>
+      <span style="color:#8b95b0;">|</span>
+      <span id="osdNext" style="color:#00e5ff;">下一首：尚無待播歌曲</span>
+    </div>
+    <div class="osd-pill" style="pointer-events:auto; gap:10px;">
+      <button onclick="tvTogglePlay()" id="tvPlayPauseBtn" style="background:rgba(255,46,147,0.28); border:1px solid #ff2e93; color:#fff; padding:5px 14px; border-radius:99px; font-weight:800; cursor:pointer; font-size:0.88rem;">⏯️ 暫停/播放 (空白鍵)</button>
+      <button onclick="ws.send(JSON.stringify({action:'next_song'}))" style="background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.25); color:#fff; padding:5px 12px; border-radius:99px; font-weight:700; cursor:pointer; font-size:0.85rem;">⏭️ 切歌</button>
+      <button onclick="ws.send(JSON.stringify({action:'toggle_vocal'}))" class="status-badge" id="osdVocal" style="cursor:pointer;">🎵 原唱模式</button>
+      <span class="status-badge" id="osdPitch" style="border-color:#00e5ff; color:#9ef7ff; background:rgba(0,229,255,0.2);">🎼 原調 (0)</span>
+      <span class="status-badge" id="osdEngine" style="border-color:#10b981; color:#a7f3d0; background:rgba(16,185,129,0.2);">⚡ 準備就緒</span>
+      <button onclick="toggleFullscreen()" id="tvFullscreenBtn" style="background:rgba(255,255,255,0.12); border:1px solid rgba(255,255,255,0.3); color:#fff; padding:5px 12px; border-radius:99px; font-weight:700; cursor:pointer; font-size:0.85rem;">⛶ 全螢幕</button>
+    </div>
+  </div>
+
+  <!-- 待機歡迎畫面 -->
+  <div id="idleScreen">
+    <div class="idle-title">🎉 家庭 KTV 歡唱包廂</div>
+    <div class="idle-sub">請用 iPad 或 iPhone 掃描右下角 QR Code 立即點唱 YouTube 歌曲！</div>
+    <div style="font-size:1rem; color:#8b95b0;">（支援麥克風原音直通測試、KTV 迴音混音、原唱/伴唱消人聲、即時升降 Key）</div>
+  </div>
+
+  <!-- 解鎖自動播放聲音按鈕 -->
+  <button id="unlockAudioBtn" onclick="unlockAudio()">🔊 點擊此處開啟電視聲音（首次開啟必點）</button>
+
+  <!-- HTML5 Video (100% 原生硬體音效輸出) -->
+  <video id="videoPlayer" playsinline class="hidden"></video>
+  <!-- AI 獨立人聲導唱音軌 (支援 0% 純伴奏 / 20% 微導唱 / 50% 半導唱 / 100% 原唱 零延遲無縫調整) -->
+  <audio id="guideVocalPlayer" preload="auto"></audio>
+
+  <!-- 即時秒播 YouTube IFrame 播放器 -->
+  <div id="ytIframeContainer" class="invisible">
+    <div id="ytIframe"></div>
+  </div>
+
+  <!-- 特效與彈幕層 -->
+  <div id="fxLayer"></div>
+  <div id="centerToast"></div>
+
+  <!-- 左下角 KTV 麥克風混音面板 -->
+  <div class="mic-card">
+    <div class="mic-header">
+      <button class="mic-toggle-btn" id="micToggleBtn" onclick="toggleMic()">
+        🎙️ 點此開啟麥克風測試
+      </button>
+      <button class="mic-expand-btn" onclick="toggleMicPanel()">調音 ⚙️</button>
+    </div>
+    <div style="display:flex; align-items:center; gap:6px; margin-top:8px; font-size:0.72rem; color:#9ca3af;">
+      <span style="width:42px;">🎙️ 人聲</span>
+      <div class="meter-wrap" style="flex:1; margin-top:0;">
+        <div class="meter-fill" id="micMeterFill"></div>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; gap:6px; margin-top:5px; font-size:0.72rem; color:#9ca3af;">
+      <span style="width:42px;">🎵 伴奏</span>
+      <div class="meter-wrap" style="flex:1; margin-top:0;">
+        <div class="meter-fill" id="musicMeterFill" style="background:linear-gradient(90deg, #00e5ff, #3b82f6);"></div>
+      </div>
+    </div>
+
+    <div class="mic-details" id="micDetailsPanel">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+        <label class="raw-mode-banner" style="flex:1;">
+          <input type="checkbox" id="rawVoiceCheck" checked onchange="onRawModeToggle()" />
+          🎧 100% 純原音極速直通
+        </label>
+        <span id="latencyBadge" style="font-size:0.75rem; color:#00e5ff; background:rgba(0,229,255,0.12); border:1px solid rgba(0,229,255,0.35); padding:6px 8px; border-radius:8px; white-space:nowrap;">⚡ -- ms</span>
+      </div>
+
+      <div>
+        <div style="color:#9ca3af; margin-bottom:3px;">🎙️ 選擇收音麥克風（推薦選 INZONE 或 AirPods）：</div>
+        <select id="micDeviceSelect" class="device-select" onchange="restartMicStream()">
+          <option value="">🎙️ 預設麥克風</option>
+        </select>
+      </div>
+
+      <div>
+        <div style="color:#9ca3af; margin-bottom:3px;">🔊 選擇人聲輸出喇叭（可選耳機、電腦喇叭或 HDMI 電視）：</div>
+        <select id="speakerDeviceSelect" class="device-select" onchange="changeSpeakerOutput()">
+          <option value="">🔊 系統預設輸出喇叭</option>
+        </select>
+      </div>
+
+      <div class="slider-row">
+        <span style="width:78px;">🎙️ 人聲音量</span>
+        <input type="range" id="micVolSlider" min="0" max="200" value="100" oninput="onLocalMicParamChange()" />
+        <span id="micVolLabel" style="width:38px; text-align:right;">100%</span>
+      </div>
+
+      <div class="slider-row" id="reverbRow" style="opacity:0.4;">
+        <span style="width:78px;">✨ KTV 迴音</span>
+        <input type="range" id="reverbSlider" min="0" max="100" value="0" oninput="onLocalMicParamChange()" />
+        <span id="reverbLabel" style="width:38px; text-align:right;">0%</span>
+      </div>
+
+      <div class="slider-row">
+        <span style="width:78px;">🎵 伴奏音量</span>
+        <input type="range" id="musicVolSlider" min="0" max="100" value="80" oninput="onLocalMicParamChange()" />
+        <span id="musicVolLabel" style="width:38px; text-align:right;">80%</span>
+      </div>
+
+      <label style="display:flex; align-items:center; gap:6px; color:#9ca3af; cursor:pointer; margin-top:2px;">
+        <input type="checkbox" id="antiHowlCheck" onchange="onAntiHowlChange()" />
+        🛡️ 防喇叭回授嘯叫（未戴耳機、用外放喇叭唱時可勾選）
+      </label>
+
+      <div id="vmServerRow" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid rgba(255,255,255,0.08);">
+        <label id="vmToggleWrap" style="display:flex; align-items:center; gap:6px; color:#9ca3af; cursor:pointer;">
+          <input type="checkbox" id="vmEnableCheck" onchange="onVoiceMeeterToggle()" />
+          <span id="vmStatusLabel">⚡ 背景低延遲加速（VoiceMeeter）</span>
+        </label>
+        <button id="vmManageBtn" onclick="onVmManageClick()" style="background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.2); color:#cbd5e1; border-radius:6px; padding:3px 8px; font-size:0.74rem; cursor:pointer; white-space:nowrap;">移除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右下角掃碼點歌 -->
+  <div class="qr-card">
+    <img id="qrImg" alt="Scan to Order Songs" />
+    <div class="qr-text">
+      <div>📱 <strong>手機 / iPad 掃碼點歌</strong></div>
+      <div style="color:#9ca3af; font-size:0.76rem;">連上同一個 Wi-Fi 即可點歌</div>
+      <div class="qr-url" id="qrUrlText">載入中...</div>
+    </div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    let ws;
+    let currentVideoId = null;
+    let currentPlayingStreamUrl = '';
+    let roomState = {
+      mic_enabled: false,
+      mic_volume: 100,
+      reverb_level: 0,
+      volume: 85,
+      anti_howl: false
+    };
+    let ytPlayer = null;
+    let ytPlayerReady = false;
+    let pendingIframeVideoId = null;
+    let activeEngine = 'none';
+    let audioUnlocked = false;
+
+    // WebAudio 引擎：僅在「開啟麥克風」或「升降 Key != 0」時才介入，平時讓 <video> 走 Chrome 100% 原生硬體音效輸出，徹底杜絕 WebAudio 把 MV 靜音！
+    let audioCtx = null;
+    let sourceNode = null;
+    let dryGain = null;
+    let directBypassGain = null;
+    let pitchShiftGain = null;
+    window._globalPitchProcessor = null;
+    let musicMasterGain = null;
+    let musicAnalyser = null;
+    let currentPitchRatio = 1.0;
+
+    // 麥克風節點
+    let micStream = null;
+    let micSourceNode = null;
+    let micDryGain = null;
+    let micWetGain = null;
+    let micConvolver = null;
+    let micConvolverConnected = false;
+    let micMasterGain = null;
+    let micAnalyser = null;
+    let meterAnimId = null;
+
+    const videoEl = document.getElementById('videoPlayer');
+    const guideVocalEl = document.getElementById('guideVocalPlayer');
+    let currentVocalUrl = '';
+
+    // 讓獨立人聲導唱音軌與 MV 影片保持毫秒級同步
+    videoEl.addEventListener('play', () => {
+      if (currentPlayingStreamUrl.includes('/api/stream_inst/') && currentVocalUrl) {
+        if (Math.abs(guideVocalEl.currentTime - videoEl.currentTime) > 0.08) {
+          guideVocalEl.currentTime = videoEl.currentTime;
+        }
+        guideVocalEl.play().catch(() => {});
+      }
+    });
+    videoEl.addEventListener('pause', () => {
+      guideVocalEl.pause();
+    });
+    videoEl.addEventListener('seeked', () => {
+      if (currentPlayingStreamUrl.includes('/api/stream_inst/') && currentVocalUrl) {
+        guideVocalEl.currentTime = videoEl.currentTime;
+      }
+    });
+    videoEl.addEventListener('timeupdate', () => {
+      if (!videoEl.paused && currentPlayingStreamUrl.includes('/api/stream_inst/') && currentVocalUrl) {
+        if (guideVocalEl.paused && (roomState.vocal_level ?? 100) > 0) {
+          guideVocalEl.currentTime = videoEl.currentTime;
+          guideVocalEl.play().catch(() => {});
+        } else if (Math.abs(guideVocalEl.currentTime - videoEl.currentTime) > 0.12) {
+          guideVocalEl.currentTime = videoEl.currentTime;
+        }
+      }
+    });
+
+    // 解鎖瀏覽器自動播放聲音限制並喚醒 AudioContext
+    function unlockAudio() {
+      audioUnlocked = true;
+      document.getElementById('unlockAudioBtn').classList.add('hidden');
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      videoEl.muted = false;
+      videoEl.volume = (roomState.volume ?? 85) / 100;
+      applyAudioDSP();
+      if (activeEngine === 'dsp' && videoEl.paused && currentVideoId) {
+        videoEl.play().catch(() => {});
+      }
+      if (activeEngine === 'iframe' && ytPlayer && ytPlayerReady) {
+        ytPlayer.unMute();
+        ytPlayer.setVolume(roomState.volume ?? 85);
+        ytPlayer.playVideo();
+      }
+    }
+
+    // 產生立體聲指數衰減雜訊脈衝響應 (Impulse Response)，供 ConvolverNode 模擬 KTV 大廳迴音
+    function createKtvReverbImpulse(ctx, duration = 1.8, decay = 2.5) {
+      const rate = ctx.sampleRate;
+      const length = Math.floor(rate * duration);
+      const impulse = ctx.createBuffer(2, length, rate);
+      const left = impulse.getChannelData(0);
+      const right = impulse.getChannelData(1);
+      for (let i = 0; i < length; i++) {
+        const env = Math.pow(1 - i / length, decay);
+        left[i] = (Math.random() * 2 - 1) * env * 0.12;
+        right[i] = (Math.random() * 2 - 1) * env * 0.12;
+      }
+      return impulse;
+    }
+
+    // 初始化共用 WebAudio AudioContext 與麥克風乾／濕音訊路由節點
+    function ensureAudioCtx() {
+      if (!audioCtx) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        const selectedSink = document.getElementById('speakerDeviceSelect')?.value || '';
+        const ctxOpts = { latencyHint: 0 };
+        if (selectedSink) ctxOpts.sinkId = selectedSink;
+        try {
+          audioCtx = new AudioContextClass(ctxOpts);
+        } catch (e) {
+          audioCtx = new AudioContextClass({ latencyHint: 0 });
+        }
+
+        micDryGain = audioCtx.createGain();
+        micWetGain = audioCtx.createGain();
+        micMasterGain = audioCtx.createGain();
+        micAnalyser = audioCtx.createAnalyser();
+        micAnalyser.fftSize = 256;
+
+        micConvolver = audioCtx.createConvolver();
+        micConvolver.normalize = false;
+        micConvolver.buffer = createKtvReverbImpulse(audioCtx, 1.8, 2.5);
+        micConvolver.connect(micWetGain);
+
+        micDryGain.connect(micMasterGain);
+        micWetGain.connect(micMasterGain);
+        micMasterGain.connect(audioCtx.destination);
+
+        startLevelMeterLoop();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    }
+
+    // 僅在需要升降 Key 時將 <video> 接進 WebAudio 移調管線，平時維持瀏覽器原生音訊直出
+    function attachVideoPitchWebAudioIfNeeded() {
+      // 只有當使用者按了「升降 Key (pitch_semitones != 0)」時，才把 videoEl 接進 WebAudio 移調器；平時保持 100% 原生 <video> 聲音輸出！
+      if (sourceNode) return;
+      ensureAudioCtx();
+      sourceNode = audioCtx.createMediaElementSource(videoEl);
+
+      dryGain = audioCtx.createGain();
+      dryGain.gain.value = 1.0;
+      sourceNode.connect(dryGain);
+
+      directBypassGain = audioCtx.createGain();
+      directBypassGain.gain.value = 1.0;
+
+      pitchShiftGain = audioCtx.createGain();
+      pitchShiftGain.gain.value = 0.0;
+
+      window._globalPitchProcessor = createPitchShifterNode(audioCtx);
+      musicMasterGain = audioCtx.createGain();
+      musicMasterGain.gain.value = (roomState.volume ?? 85) / 100;
+
+      musicAnalyser = audioCtx.createAnalyser();
+      musicAnalyser.fftSize = 256;
+
+      dryGain.connect(directBypassGain);
+      directBypassGain.connect(musicMasterGain);
+
+      dryGain.connect(window._globalPitchProcessor);
+      window._globalPitchProcessor.connect(pitchShiftGain);
+      pitchShiftGain.connect(musicMasterGain);
+
+      musicMasterGain.connect(musicAnalyser);
+      musicMasterGain.connect(audioCtx.destination);
+    }
+
+    let vmLevelTimer = null;
+    let lastVmActiveState = null;
+
+    // 枚舉系統可用的麥克風與輸出喇叭裝置；若已啟用背景低延遲引擎則直接同步 VoiceMeeter 實體 WDM 裝置清單
+    async function refreshAudioDevices() {
+      try {
+        const micSel = document.getElementById('micDeviceSelect');
+        const spkSel = document.getElementById('speakerDeviceSelect');
+
+        if (roomState.voicemeeter_active) {
+          const res = await fetch('/api/vm_devices');
+          const vm = await res.json();
+          if (vm.active) {
+            if (vm.inputs && vm.inputs.length > 0) {
+              micSel.innerHTML = vm.inputs
+                .map((name) => `<option value="${name.replace(/"/g, '&quot;')}">🎙️ ${name}</option>`)
+                .join('');
+              if (vm.current_input && vm.inputs.includes(vm.current_input)) {
+                micSel.value = vm.current_input;
+              }
+            }
+            if (vm.outputs && vm.outputs.length > 0) {
+              spkSel.innerHTML = vm.outputs
+                .map((name) => `<option value="${name.replace(/"/g, '&quot;')}">🔊 ${name}</option>`)
+                .join('');
+              if (vm.current_output && vm.outputs.includes(vm.current_output)) {
+                spkSel.value = vm.current_output;
+              }
+            }
+            if (vm.buffer_ms) {
+              document.getElementById('latencyBadge').textContent = `⚡ 緩衝 ${vm.buffer_ms} ms`;
+            }
+            return;
+          }
+        }
+
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const audioInputs = devices.filter((d) => d.kind === 'audioinput');
+        const audioOutputs = devices.filter((d) => d.kind === 'audiooutput');
+
+        const curMic = micSel.value;
+        if (audioInputs.length > 0) {
+          micSel.innerHTML = audioInputs
+            .map((d, idx) => `<option value="${d.deviceId}">🎙️ ${d.label || '麥克風 ' + (idx + 1)}</option>`)
+            .join('');
+          if (curMic && audioInputs.some((d) => d.deviceId === curMic)) {
+            micSel.value = curMic;
+          }
+        }
+
+        const curSpk = spkSel.value;
+        if (audioOutputs.length > 0) {
+          spkSel.innerHTML = `<option value="">🔊 系統預設輸出喇叭</option>` + audioOutputs
+            .map((d, idx) => `<option value="${d.deviceId}">🔊 ${d.label || '喇叭 ' + (idx + 1)}</option>`)
+            .join('');
+          if (curSpk && audioOutputs.some((d) => d.deviceId === curSpk)) {
+            spkSel.value = curSpk;
+          }
+        }
+      } catch (e) {}
+    }
+
+    // 將聲音輸出切換至指定喇叭裝置（背景低延遲模式直接切換 VoiceMeeter A1，否則以瀏覽器 setSinkId 切換）
+    async function changeSpeakerOutput() {
+      const sinkId = document.getElementById('speakerDeviceSelect').value;
+      if (roomState.voicemeeter_active && sinkId) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ action: 'set_vm_device', kind: 'output', device: sinkId }));
+        }
+        return;
+      }
+      const errors = [];
+      if (typeof videoEl.setSinkId === 'function') {
+        try { await videoEl.setSinkId(sinkId); } catch (e) { errors.push(e.message); }
+      }
+      if (typeof guideVocalEl.setSinkId === 'function') {
+        try { await guideVocalEl.setSinkId(sinkId); } catch (e) { errors.push(e.message); }
+      }
+      if (audioCtx && typeof audioCtx.setSinkId === 'function') {
+        try {
+          await audioCtx.setSinkId(sinkId);
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
+        } catch (e) {
+          errors.push(e.message);
+        }
+      }
+      if (errors.length > 0) {
+        console.warn('setSinkId errors:', errors);
+        showCenterToast('⚠️ 切換喇叭失敗，請直接於 Windows 系統音效切換至 HDMI 後按 F5');
+      } else {
+        showCenterToast('🔊 已切換聲音輸出喇叭');
+      }
+    }
+
+    // 取得低延遲麥克風音訊串流並接入 WebAudio 進行即時人聲監聽與迴音混音
+    async function startMicrophone() {
+      unlockAudio();
+      ensureAudioCtx();
+
+      try {
+        if (micStream) {
+          micStream.getTracks().forEach((t) => t.stop());
+        }
+        if (micSourceNode) {
+          try { micSourceNode.disconnect(); } catch (e) {}
+          micSourceNode = null;
+          micConvolverConnected = false;
+        }
+        const selectedDeviceId = document.getElementById('micDeviceSelect').value;
+        const antiHowl = document.getElementById('antiHowlCheck').checked;
+
+        // 啟動 Chrome 極低延遲快速通道 (關閉 WebRTC / Windows Voice Isolation 與所有音訊濾鏡，並對齊 AudioContext 取樣率)
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            deviceId: selectedDeviceId ? { exact: selectedDeviceId } : undefined,
+            echoCancellation: antiHowl,
+            noiseSuppression: false,
+            autoGainControl: false,
+            voiceIsolation: false,
+            sampleRate: { ideal: audioCtx.sampleRate },
+            channelCount: { ideal: 1 },
+            latency: { ideal: 0.005 },
+            googEchoCancellation: antiHowl,
+            googAutoGainControl: false,
+            googNoiseSuppression: false,
+            googHighpassFilter: false
+          }
+        });
+
+        await refreshAudioDevices();
+
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+
+        const sinkId = document.getElementById('speakerDeviceSelect').value;
+        if (sinkId && typeof audioCtx.setSinkId === 'function') {
+          try { await audioCtx.setSinkId(sinkId); } catch (e) {}
+        }
+
+        // 將麥克風直接接入與 MTV 完全同一個 audioCtx；純原音模式不掛載迴音卷積節點以降低 DSP 負擔
+        micSourceNode = audioCtx.createMediaStreamSource(micStream);
+        micSourceNode.connect(micAnalyser);
+        micSourceNode.connect(micDryGain);
+        micConvolverConnected = false;
+
+        // 顯示實際輸入 + 輸出緩衝區延遲
+        setTimeout(() => {
+          if (audioCtx) {
+            const track = micStream && micStream.getAudioTracks()[0];
+            const settings = track && typeof track.getSettings === 'function' ? track.getSettings() : {};
+            const inMs = Math.round((settings.latency || 0) * 1000);
+            const outMs = Math.round(((audioCtx.baseLatency || 0) + (audioCtx.outputLatency || 0)) * 1000);
+            const totalBufMs = (inMs + outMs) || outMs || 3;
+            document.getElementById('latencyBadge').textContent =
+              inMs > 0 ? `⚡ 緩衝 ${totalBufMs} ms (入${inMs}/出${outMs})` : `⚡ 緩衝 ${totalBufMs} ms`;
+          }
+        }, 250);
+
+        roomState.mic_enabled = true;
+        applyMicRouting();
+        applyAudioDSP();
+        updateMicUI();
+        sendMicStateToServer('⚡ 極速低延遲麥克風已開啟！');
+      } catch (err) {
+        alert('無法開啟麥克風，請確認 Chrome 已允許麥克風權限：' + err.message);
+      }
+    }
+
+    // 依純原音模式、人聲音量與迴音強度動態調整麥克風乾／濕聲增益與迴音節點連線
+    function applyMicRouting() {
+      if (!audioCtx || !micMasterGain) return;
+      const isRawMode = document.getElementById('rawVoiceCheck').checked;
+      const reverbRow = document.getElementById('reverbRow');
+      reverbRow.style.opacity = isRawMode ? '0.35' : '1.0';
+
+      const micVol = (roomState.mic_volume ?? 100) / 100;
+      const active = !!(roomState.mic_enabled && micStream);
+      micMasterGain.gain.setTargetAtTime(active ? micVol : 0, audioCtx.currentTime, 0.01);
+      micDryGain.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.01);
+
+      const wantReverb = active && !isRawMode && (roomState.reverb_level ?? 0) > 0;
+      if (micSourceNode && micConvolver) {
+        if (wantReverb && !micConvolverConnected) {
+          micSourceNode.connect(micConvolver);
+          micConvolverConnected = true;
+        } else if (!wantReverb && micConvolverConnected) {
+          try { micSourceNode.disconnect(micConvolver); } catch (e) {}
+          micConvolverConnected = false;
+        }
+      }
+
+      if (isRawMode) {
+        micWetGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.01);
+      } else {
+        const rev = (roomState.reverb_level ?? 0) / 100;
+        micWetGain.gain.setTargetAtTime(rev, audioCtx.currentTime, 0.01);
+      }
+    }
+
+    function onRawModeToggle() {
+      const isRawMode = document.getElementById('rawVoiceCheck').checked;
+      if (!isRawMode && (roomState.reverb_level ?? 0) === 0) {
+        roomState.reverb_level = 35;
+        document.getElementById('reverbSlider').value = 35;
+        document.getElementById('reverbLabel').textContent = '35%';
+      }
+      applyMicRouting();
+      showCenterToast(isRawMode ? '🎧 已切換為：100% 純原音極速直通' : '✨ 已切換為：KTV 迴音混響模式');
+    }
+
+    // 停止麥克風音訊軌並中斷 WebAudio 節點，視需要通知伺服器同步狀態
+    function stopMicrophone(notify = true) {
+      if (micStream) {
+        micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+      }
+      if (micSourceNode) {
+        try { micSourceNode.disconnect(); } catch (e) {}
+        micSourceNode = null;
+        micConvolverConnected = false;
+      }
+      document.getElementById('micMeterFill').style.width = '0%';
+      document.getElementById('latencyBadge').textContent = '⚡ -- ms';
+      roomState.mic_enabled = false;
+      applyMicRouting();
+      updateMicUI();
+      if (notify) {
+        sendMicStateToServer('🔇 麥克風已關閉');
+      }
+    }
+
+    function toggleMic() {
+      // 若背景低延遲引擎啟用中，直接由原版按鈕切換人聲開關（不啟動瀏覽器麥克風以避免雙重回音）
+      if (roomState.voicemeeter_active) {
+        roomState.mic_enabled = !roomState.mic_enabled;
+        updateMicUI();
+        sendMicStateToServer(
+          roomState.mic_enabled
+            ? '⚡ 極速低延遲麥克風已開啟！'
+            : '🔇 麥克風已關閉'
+        );
+        return;
+      }
+      if (roomState.mic_enabled && micStream) {
+        stopMicrophone(true);
+      } else {
+        startMicrophone();
+      }
+    }
+
+    function restartMicStream() {
+      if (roomState.voicemeeter_active) {
+        const dev = document.getElementById('micDeviceSelect').value;
+        if (dev && ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ action: 'set_vm_device', kind: 'input', device: dev }));
+        }
+        return;
+      }
+      if (roomState.mic_enabled) {
+        startMicrophone();
+      }
+    }
+
+    function onAntiHowlChange() {
+      roomState.anti_howl = document.getElementById('antiHowlCheck').checked;
+      if (roomState.mic_enabled) {
+        startMicrophone();
+      } else {
+        sendMicStateToServer();
+      }
+    }
+
+    function onLocalMicParamChange() {
+      roomState.mic_volume = parseInt(document.getElementById('micVolSlider').value, 10);
+      roomState.reverb_level = parseInt(document.getElementById('reverbSlider').value, 10);
+      roomState.volume = parseInt(document.getElementById('musicVolSlider').value, 10);
+      if (roomState.reverb_level > 0 && document.getElementById('rawVoiceCheck').checked) {
+        document.getElementById('rawVoiceCheck').checked = false;
+      }
+      updateMicUI();
+      applyAudioDSP();
+      applyMicRouting();
+      sendMicStateToServer();
+    }
+
+    function sendMicStateToServer(toastText) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        const payload = {
+          action: 'update_mic',
+          mic_enabled: roomState.mic_enabled,
+          mic_volume: roomState.mic_volume,
+          reverb_level: roomState.reverb_level,
+          volume: roomState.volume,
+          anti_howl: roomState.anti_howl
+        };
+        if (toastText) payload.toast = toastText;
+        ws.send(JSON.stringify(payload));
+      }
+    }
+
+    // 切換是否啟用 VoiceMeeter Banana 低延遲麥克風引擎（開啟時會自動啟動程式並連動人聲控制）
+    function onVoiceMeeterToggle() {
+      const enabled = document.getElementById('vmEnableCheck').checked;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ action: 'toggle_voicemeeter', enabled }));
+      }
+    }
+
+    // Server 本機專屬：安裝或移除 VoiceMeeter Banana（會彈出 Windows 管理員 UAC 確認）
+    async function onVmManageClick() {
+      const installed = !!roomState.voicemeeter_installed;
+      const action = installed ? 'uninstall' : 'install';
+      const promptMsg = installed
+        ? '確定要在這台 Server 移除 VoiceMeeter Banana 嗎？\n（請在跳出的 Windows 視窗按「是」，移除後建議重開機，並將系統喇叭切回原本耳機）'
+        : '要在這台 Server 下載並安裝 VoiceMeeter Banana 低延遲引擎嗎？\n（請在跳出的 Windows 視窗按「是」，安裝後需重開機）';
+      if (!confirm(promptMsg)) return;
+
+      const btn = document.getElementById('vmManageBtn');
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = installed ? '移除中...' : '安裝中...';
+      showCenterToast(installed ? '🛡️ 請在電腦螢幕點擊「是」同意移除 VoiceMeeter...' : '⬇️ 正在準備安裝檔，請稍候並同意管理員權限...');
+      try {
+        const res = await fetch('/api/vm_manage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action })
+        });
+        const data = await res.json();
+        if (data.message) alert(data.message);
+      } catch (e) {
+        alert('執行失敗：' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+
+    function updateMicUI() {
+      const isLocalServer = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+      const vmRow = document.getElementById('vmServerRow');
+      const vmCheck = document.getElementById('vmEnableCheck');
+      const vmLabel = document.getElementById('vmStatusLabel');
+      const vmBtn = document.getElementById('vmManageBtn');
+      if (vmRow && vmCheck && vmLabel && vmBtn) {
+        const showRow = isLocalServer && !!roomState.vm_os_windows;
+        vmRow.classList.toggle('hidden', !showRow);
+        if (roomState.voicemeeter_installed) {
+          vmCheck.disabled = false;
+          vmCheck.checked = !!roomState.voicemeeter_active;
+          vmLabel.textContent = '⚡ 背景低延遲加速（VoiceMeeter）';
+          vmBtn.textContent = '移除驅動';
+          vmBtn.style.borderColor = 'rgba(248,113,113,0.4)';
+          vmBtn.style.color = '#fca5a5';
+        } else {
+          vmCheck.checked = false;
+          vmCheck.disabled = true;
+          vmLabel.textContent = '⚡ 低延遲驅動（未安裝）';
+          vmBtn.textContent = '安裝 VoiceMeeter';
+          vmBtn.style.borderColor = 'rgba(0,229,255,0.45)';
+          vmBtn.style.color = '#9ef7ff';
+        }
+      }
+      const btn = document.getElementById('micToggleBtn');
+      const isMicOn = roomState.voicemeeter_active
+        ? !!roomState.mic_enabled
+        : !!(roomState.mic_enabled && micStream);
+      if (isMicOn) {
+        btn.classList.add('active');
+        btn.textContent = '🎙️ 麥克風收音中 (點擊關閉)';
+      } else {
+        btn.classList.remove('active');
+        btn.textContent = '🎙️ 點此開啟麥克風測試';
+      }
+      if (lastVmActiveState !== !!roomState.voicemeeter_active) {
+        lastVmActiveState = !!roomState.voicemeeter_active;
+        refreshAudioDevices();
+      }
+      document.getElementById('micVolSlider').value = roomState.mic_volume ?? 100;
+      document.getElementById('micVolLabel').textContent = `${roomState.mic_volume ?? 100}%`;
+
+      document.getElementById('reverbSlider').value = roomState.reverb_level ?? 0;
+      document.getElementById('reverbLabel').textContent = `${roomState.reverb_level ?? 0}%`;
+
+      document.getElementById('musicVolSlider').value = roomState.volume ?? 80;
+      document.getElementById('musicVolLabel').textContent = `${roomState.volume ?? 80}%`;
+
+      document.getElementById('antiHowlCheck').checked = !!roomState.anti_howl;
+    }
+
+    // 透過 requestAnimationFrame 即時計算並繪製人聲與伴奏音量條 (Level Meter)
+    function startLevelMeterLoop() {
+      if (meterAnimId) return;
+      const micData = new Uint8Array(128);
+      const musData = new Uint8Array(128);
+      const micFill = document.getElementById('micMeterFill');
+      const musFill = document.getElementById('musicMeterFill');
+
+      function calcPct(analyser, buf, mult) {
+        if (!analyser) return 0;
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        return Math.min(100, Math.round(Math.sqrt(sum / buf.length) * mult));
+      }
+
+      function tick() {
+        if (roomState.mic_enabled && micStream && micAnalyser) {
+          micFill.style.width = `${calcPct(micAnalyser, micData, 260)}%`;
+        } else if (!roomState.voicemeeter_active) {
+          micFill.style.width = '0%';
+        }
+        if (musicAnalyser && activeEngine === 'dsp' && !videoEl.paused) {
+          musFill.style.width = `${calcPct(musicAnalyser, musData, 220)}%`;
+        } else {
+          musFill.style.width = '0%';
+        }
+        meterAnimId = requestAnimationFrame(tick);
+      }
+      tick();
+    }
+
+    function toggleMicPanel() {
+      document.getElementById('micDetailsPanel').classList.toggle('hidden');
+    }
+
+    // 建立雙延遲視窗顆粒合成移調器 (Granular Pitch Shifter)，實現變調不變速的即時升降 Key
+    function createPitchShifterNode(ctx) {
+      const bufferSize = 2048;
+      const node = ctx.createScriptProcessor(bufferSize, 2, 2);
+      const delayBufSize = 8192;
+      const bufL = new Float32Array(delayBufSize);
+      const bufR = new Float32Array(delayBufSize);
+      let writeIndex = 0;
+      let phase = 0;
+      const fadeWindow = 2048;
+
+      node.onaudioprocess = (e) => {
+        const inL = e.inputBuffer.getChannelData(0);
+        const inR = e.inputBuffer.getChannelData(1);
+        const outL = e.outputBuffer.getChannelData(0);
+        const outR = e.outputBuffer.getChannelData(1);
+
+        if (Math.abs(currentPitchRatio - 1.0) < 0.001) {
+          outL.set(inL);
+          outR.set(inR);
+          return;
+        }
+
+        const step = 1.0 - currentPitchRatio;
+        for (let i = 0; i < inL.length; i++) {
+          bufL[writeIndex] = inL[i];
+          bufR[writeIndex] = inR[i];
+
+          phase += step;
+          if (phase >= fadeWindow) phase -= fadeWindow;
+          if (phase < 0) phase += fadeWindow;
+
+          const phase2 = (phase + fadeWindow / 2) % fadeWindow;
+          const weight1 = 0.5 * (1 - Math.cos((2 * Math.PI * phase) / fadeWindow));
+          const weight2 = 1.0 - weight1;
+
+          const read1 = (writeIndex - phase + delayBufSize) % delayBufSize;
+          const read2 = (writeIndex - phase2 + delayBufSize) % delayBufSize;
+
+          const idx1 = Math.floor(read1);
+          const idx2 = Math.floor(read2);
+
+          outL[i] = bufL[idx1] * weight1 + bufL[idx2] * weight2;
+          outR[i] = bufR[idx1] * weight1 + bufR[idx2] * weight2;
+
+          writeIndex = (writeIndex + 1) % delayBufSize;
+        }
+      };
+      return node;
+    }
+
+    // 套用伴奏音量、AI 導唱人聲比例 (0%~100%) 與升降調半音設定
+    function applyAudioDSP() {
+      const musVol = (roomState.volume ?? 85) / 100;
+      const vocalPct = (roomState.vocal_level ?? 100) / 100;
+
+      // 控制 AI 獨立人聲導唱音軌音量 (0% / 20% / 50% / 100%)
+      if (currentPlayingStreamUrl.includes('/api/stream_inst/')) {
+        guideVocalEl.muted = false;
+        guideVocalEl.volume = Math.max(0, Math.min(1, musVol * vocalPct));
+        if (vocalPct === 0 && !guideVocalEl.paused) {
+          guideVocalEl.pause();
+        } else if (vocalPct > 0 && !videoEl.paused && guideVocalEl.paused && currentVocalUrl) {
+          guideVocalEl.currentTime = videoEl.currentTime;
+          guideVocalEl.play().catch(() => {});
+        }
+      } else {
+        guideVocalEl.volume = 0;
+        if (!guideVocalEl.paused) guideVocalEl.pause();
+      }
+
+      if (activeEngine === 'iframe' && ytPlayer && ytPlayerReady && ytPlayer.setVolume) {
+        try { ytPlayer.setVolume(roomState.volume ?? 85); } catch (e) {}
+      }
+
+      const semitones = roomState.pitch_semitones || 0;
+      if (semitones !== 0 && !sourceNode) {
+        attachVideoPitchWebAudioIfNeeded();
+      }
+
+      if (!sourceNode) {
+        // 原生 <video> 直出模式：直接用 videoEl.volume 控制音量，100% 不會被 WebAudio 靜音！
+        videoEl.volume = musVol;
+        return;
+      }
+
+      videoEl.volume = 1.0;
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+
+      dryGain.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.03);
+      if (musicMasterGain) {
+        musicMasterGain.gain.setTargetAtTime(musVol, audioCtx.currentTime, 0.05);
+      }
+
+      currentPitchRatio = Math.pow(2, semitones / 12);
+      if (directBypassGain && pitchShiftGain) {
+        if (semitones === 0) {
+          directBypassGain.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.03);
+          pitchShiftGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.03);
+        } else {
+          directBypassGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.03);
+          pitchShiftGain.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.03);
+        }
+      }
+    }
+
+    // 取得伺服器區網網址並於右下角生成手機掃碼點歌 QR Code
+    async function loadRoomInfo() {
+      try {
+        const res = await fetch('/api/info');
+        const info = await res.json();
+        document.getElementById('qrUrlText').textContent = info.controller_url;
+        document.getElementById('qrImg').src =
+          `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(info.controller_url)}`;
+      } catch (e) {}
+    }
+
+    function onYouTubeIframeAPIReady() {
+      ytPlayer = new YT.Player('ytIframe', {
+        width: '100%',
+        height: '100%',
+        playerVars: {
+          autoplay: 1,
+          controls: 1,
+          rel: 0,
+          playsinline: 1,
+          iv_load_policy: 3
+        },
+        events: {
+          onReady: () => {
+            ytPlayerReady = true;
+            if (pendingIframeVideoId) {
+              const vid = pendingIframeVideoId;
+              pendingIframeVideoId = null;
+              startIframePlayback(vid, 0);
+            }
+          },
+          onStateChange: (e) => {
+            if (e.data === YT.PlayerState.ENDED && activeEngine === 'iframe') {
+              ws.send(JSON.stringify({ action: 'next_song' }));
+            }
+          }
+        }
+      });
+    }
+
+    // 切換為本地快取 MP4 播放（若已完成 AI 分離則同時載入純伴奏影片與獨立人聲導唱音軌）
+    function startDspPlayback(videoId, startSeconds = 0, useAiInst = false) {
+      activeEngine = 'dsp';
+      const targetUrl = useAiInst ? `/api/stream_inst/${videoId}` : `/api/stream/${videoId}`;
+      const targetVocalUrl = useAiInst ? `/api/stream_vocal/${videoId}` : '';
+
+      document.getElementById('osdEngine').textContent = useAiInst
+        ? '🤖 AI 雙軌導唱引擎 (伴奏 100% + 人聲可自由調 0%~100%)'
+        : '🎛️ 無廣告原音引擎 (可隨時開啟 AI 導唱/消人聲)';
+
+      document.getElementById('ytIframeContainer').classList.add('invisible');
+      if (ytPlayer && ytPlayerReady && ytPlayer.stopVideo) {
+        try { ytPlayer.stopVideo(); } catch (e) {}
+      }
+
+      videoEl.classList.remove('hidden');
+      if (currentPlayingStreamUrl !== targetUrl) {
+        currentPlayingStreamUrl = targetUrl;
+        currentVocalUrl = targetVocalUrl;
+        videoEl.src = targetUrl;
+        videoEl.muted = false;
+        if (targetVocalUrl) {
+          guideVocalEl.src = targetVocalUrl;
+        } else {
+          guideVocalEl.pause();
+          guideVocalEl.removeAttribute('src');
+        }
+        if (startSeconds > 0.5) {
+          videoEl.addEventListener('loadedmetadata', function onMeta() {
+            videoEl.removeEventListener('loadedmetadata', onMeta);
+            try {
+              videoEl.currentTime = startSeconds;
+              if (targetVocalUrl) guideVocalEl.currentTime = startSeconds;
+            } catch (e) {}
+          });
+        }
+        videoEl.play().then(() => {
+          audioUnlocked = true;
+          document.getElementById('unlockAudioBtn').classList.add('hidden');
+          if (targetVocalUrl && (roomState.vocal_level ?? 100) > 0) {
+            guideVocalEl.currentTime = videoEl.currentTime;
+            guideVocalEl.play().catch(() => {});
+          }
+        }).catch(() => {
+          document.getElementById('unlockAudioBtn').classList.remove('hidden');
+        });
+      }
+      applyAudioDSP();
+    }
+
+    // 尚未完成本地快取時，先以 YouTube IFrame 立即秒播
+    function startIframePlayback(videoId, startSeconds = 0) {
+      activeEngine = 'iframe';
+      currentPlayingStreamUrl = '';
+      currentVocalUrl = '';
+      guideVocalEl.pause();
+      document.getElementById('osdEngine').textContent = '⚡ YouTube 秒播中 (背景準備高音質音軌...)';
+
+      videoEl.pause();
+      videoEl.classList.add('hidden');
+      document.getElementById('ytIframeContainer').classList.remove('invisible');
+
+      if (!ytPlayerReady || !ytPlayer || !ytPlayer.loadVideoById) {
+        pendingIframeVideoId = videoId;
+        return;
+      }
+
+      ytPlayer.loadVideoById({ videoId: videoId, startSeconds: startSeconds });
+      if (audioUnlocked) {
+        ytPlayer.unMute();
+        ytPlayer.setVolume(roomState.volume ?? 85);
+      } else {
+        ytPlayer.mute();
+        document.getElementById('unlockAudioBtn').classList.remove('hidden');
+      }
+      ytPlayer.playVideo();
+    }
+
+    // 依歌曲快取與 AI 分離狀態自動選擇或無縫銜接播放引擎（待機 / IFrame / 本地 DSP 雙軌）
+    function playSong(song) {
+      if (!song || !song.video_id) {
+        currentVideoId = null;
+        currentPlayingStreamUrl = '';
+        currentVocalUrl = '';
+        activeEngine = 'none';
+        videoEl.pause();
+        guideVocalEl.pause();
+        videoEl.classList.add('hidden');
+        document.getElementById('ytIframeContainer').classList.add('invisible');
+        if (ytPlayer && ytPlayerReady && ytPlayer.stopVideo) {
+          try { ytPlayer.stopVideo(); } catch (e) {}
+        }
+        document.getElementById('idleScreen').classList.remove('hidden');
+        return;
+      }
+
+      document.getElementById('idleScreen').classList.add('hidden');
+      // 只要該首歌曲已經完成 AI 分離 (song.ai_cached)，一律載入 AI 雙軌模式（純伴奏影片 + 獨立人聲導唱音軌），這樣在 100% / 50% / 20% / 0% 之間切換完全零延遲、影片不重載！
+      const wantAiInst = !!song.ai_cached;
+
+      if (song.video_id === currentVideoId) {
+        if (song.cached && activeEngine === 'iframe') {
+          let curSec = 0;
+          try {
+            if (ytPlayer && ytPlayerReady && ytPlayer.getCurrentTime) {
+              curSec = ytPlayer.getCurrentTime() || 0;
+            }
+          } catch (e) {}
+          startDspPlayback(song.video_id, curSec, wantAiInst);
+        } else if (activeEngine === 'dsp') {
+          const targetUrl = wantAiInst ? `/api/stream_inst/${song.video_id}` : `/api/stream/${song.video_id}`;
+          if (currentPlayingStreamUrl !== targetUrl) {
+            const curSec = videoEl.currentTime || 0;
+            startDspPlayback(song.video_id, curSec, wantAiInst);
+          }
+        }
+        return;
+      }
+
+      currentVideoId = song.video_id;
+      currentPlayingStreamUrl = '';
+      currentVocalUrl = '';
+      if (song.cached) {
+        startDspPlayback(song.video_id, 0, wantAiInst);
+      } else {
+        startIframePlayback(song.video_id, 0);
+      }
+    }
+
+    videoEl.onended = () => {
+      if (activeEngine === 'dsp' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ action: 'next_song' }));
+      }
+    };
+
+    // 更新頂部包廂狀態列 (OSD) 並同步麥克風、音效與當前播放歌曲
+    function updateOSD() {
+      const cur = roomState.current_song;
+      const next = (roomState.queue || [])[0];
+      document.getElementById('osdNow').textContent = cur
+        ? `🎵 正在播放：${cur.title.slice(0, 32)}`
+        : '🎤 等待點歌中...';
+      document.getElementById('osdNext').textContent = next
+        ? `下一首：${next.title.slice(0, 26)} (共 ${roomState.queue.length} 首待播)`
+        : '下一首：尚無待播歌曲';
+
+      const vLevel = roomState.vocal_level ?? 100;
+      if (cur && cur.ai_processing) {
+        document.getElementById('osdVocal').textContent = '🤖 AI 分離人聲中...';
+      } else if (vLevel === 0) {
+        document.getElementById('osdVocal').textContent = '🤖 0% 純伴奏 (點此切原唱)';
+      } else if (vLevel < 100) {
+        document.getElementById('osdVocal').textContent = `🎤 ${vLevel}% 人聲導唱 (點此切換)`;
+      } else {
+        document.getElementById('osdVocal').textContent = '🎵 100% 原唱 (點此切 50%/20%/0%)';
+      }
+
+      const p = roomState.pitch_semitones || 0;
+      document.getElementById('osdPitch').textContent =
+        `🎼 ${p === 0 ? '原調 (0)' : (p > 0 ? '+' + p : p) + ' Key'}`;
+
+      // 若偵測到 VoiceMeeter Banana 執行中，絕不啟用瀏覽器麥克風（避免雙重延遲回音）；否則才在解鎖手勢後自動同步瀏覽器麥克風
+      if (roomState.voicemeeter_active) {
+        if (micStream) {
+          micStream.getTracks().forEach((t) => t.stop());
+          micStream = null;
+        }
+        if (micSourceNode) {
+          try { micSourceNode.disconnect(); } catch (e) {}
+          micSourceNode = null;
+          micConvolverConnected = false;
+        }
+      } else if (audioUnlocked && roomState.mic_enabled && !micStream) {
+        startMicrophone();
+      } else if (!roomState.mic_enabled && micStream) {
+        stopMicrophone(false);
+      }
+      updateMicUI();
+      applyMicRouting();
+      applyAudioDSP();
+      playSong(cur);
+    }
+
+    // 以 WebAudio 即時合成掌聲、歡呼、乾杯或號角等派對互動音效
+    function playPartySound(type) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      const ctx = audioCtx || new AudioContextClass();
+      if (ctx.state === 'suspended') ctx.resume();
+
+      if (type === 'applause' || type === 'cheer') {
+        const duration = 1.6;
+        const bufferSize = ctx.sampleRate * duration;
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          const env = Math.sin((i / bufferSize) * Math.PI);
+          data[i] = (Math.random() * 2 - 1) * env * 0.35;
+        }
+        const noise = ctx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = type === 'applause' ? 1200 : 1800;
+        noise.connect(filter);
+        filter.connect(ctx.destination);
+        noise.start();
+      } else if (type === 'clink' || type === 'horn') {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = type === 'horn' ? 'sawtooth' : 'sine';
+        osc.frequency.setValueAtTime(type === 'horn' ? 440 : 1480, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(type === 'horn' ? 880 : 2200, ctx.currentTime + 0.45);
+        g.gain.setValueAtTime(0.35, ctx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.65);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.65);
+      }
+    }
+
+    function showReaction(data) {
+      const fx = document.getElementById('fxLayer');
+      const el = document.createElement('div');
+      el.className = 'reaction-burst';
+      el.textContent = `${data.emoji} ${data.label}`;
+      fx.appendChild(el);
+      playPartySound(data.sound);
+      setTimeout(() => el.remove(), 2700);
+    }
+
+    function showBarrage(data) {
+      const fx = document.getElementById('fxLayer');
+      const el = document.createElement('div');
+      el.className = 'barrage-item';
+      el.style.top = `${15 + Math.random() * 55}%`;
+      el.textContent = `💬 ${data.text}`;
+      fx.appendChild(el);
+      setTimeout(() => el.remove(), 8200);
+    }
+
+    function showCenterToast(text) {
+      const t = document.getElementById('centerToast');
+      t.textContent = text;
+      t.style.display = 'block';
+      clearTimeout(window._tvToast);
+      window._tvToast = setTimeout(() => { t.style.display = 'none'; }, 2200);
+    }
+
+    function executeTogglePlay(forceState) {
+      if (!audioUnlocked) {
+        unlockAudio();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      videoEl.muted = false;
+      if (activeEngine === 'dsp') {
+        if (videoEl.paused) {
+          videoEl.play();
+          showCenterToast('▶️ 繼續播放');
+        } else {
+          videoEl.pause();
+          showCenterToast('⏸️ 已暫停');
+        }
+      } else if (activeEngine === 'iframe' && ytPlayer && ytPlayerReady) {
+        ytPlayer.unMute();
+        const st = ytPlayer.getPlayerState ? ytPlayer.getPlayerState() : -1;
+        if (st === YT.PlayerState.PLAYING) {
+          ytPlayer.pauseVideo();
+          showCenterToast('⏸️ 已暫停');
+        } else {
+          ytPlayer.playVideo();
+          showCenterToast('▶️ 繼續播放');
+        }
+      }
+    }
+
+    function tvTogglePlay() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ action: 'toggle_play' }));
+      } else {
+        executeTogglePlay();
+      }
+    }
+
+    // 建立 WebSocket 連線接收後端狀態同步、快取／AI 完成通知、播放控制與派對特效
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === 'state_update') {
+          roomState = data;
+          updateOSD();
+        } else if (data.type === 'cache_ready') {
+          if (roomState.current_song && roomState.current_song.video_id === data.video_id) {
+            roomState.current_song.cached = true;
+            playSong(roomState.current_song);
+            showCenterToast('🎛️ 高音質音軌準備完成！可隨時按「AI 消人聲」或「升降Key」');
+          }
+        } else if (data.type === 'ai_inst_ready') {
+          if (roomState.current_song && roomState.current_song.video_id === data.video_id) {
+            roomState.current_song.ai_cached = true;
+            roomState.current_song.ai_processing = false;
+            updateOSD();
+          }
+        } else if (data.type === 'command') {
+          if (data.command === 'toggle_play') {
+            executeTogglePlay(data.is_playing);
+          } else if (data.command === 'replay') {
+            if (activeEngine === 'dsp') {
+              videoEl.currentTime = 0;
+              videoEl.play();
+            } else if (ytPlayer && ytPlayerReady) {
+              ytPlayer.seekTo(0);
+              ytPlayer.playVideo();
+            }
+          }
+        } else if (data.type === 'reaction') {
+          showReaction(data);
+        } else if (data.type === 'barrage') {
+          showBarrage(data);
+        } else if (data.type === 'toast') {
+          showCenterToast(data.text);
+        }
+      };
+      ws.onclose = () => setTimeout(connectWS, 1500);
+    }
+
+    // 任何滑鼠點擊都會確保喚醒 AudioContext，徹底防止重新整理網頁後音效卡卡在 suspended 狀態
+    document.body.addEventListener('click', () => {
+      if (!audioUnlocked || (audioCtx && audioCtx.state !== 'running')) {
+        unlockAudio();
+      }
+    });
+
+    // 點擊影片畫面：若目前暫停或未解鎖聲音，優先開始播放並開啟聲音
+    videoEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (videoEl.paused || !audioUnlocked) {
+        unlockAudio();
+      } else {
+        tvTogglePlay();
+      }
+    });
+
+    // 切換瀏覽器整頁全螢幕顯示模式（保留包廂 OSD、彈幕與 QR Code）
+    function toggleFullscreen() {
+      const el = document.documentElement;
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        const req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (req) req.call(el).catch(() => {});
+      } else {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) exit.call(document).catch(() => {});
+      }
+    }
+
+    function updateFullscreenBtn() {
+      const btn = document.getElementById('tvFullscreenBtn');
+      if (!btn) return;
+      const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      btn.textContent = isFs ? '🗗 退出全螢幕' : '⛶ 全螢幕';
+    }
+    document.addEventListener('fullscreenchange', updateFullscreenBtn);
+    document.addEventListener('webkitfullscreenchange', updateFullscreenBtn);
+
+    window.addEventListener('keydown', (e) => {
+      if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        tvTogglePlay();
+      } else if (e.code === 'KeyF') {
+        e.preventDefault();
+        toggleFullscreen();
+      }
+    });
+
+    loadRoomInfo();
+    refreshAudioDevices();
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+      navigator.mediaDevices.addEventListener('devicechange', refreshAudioDevices);
+    }
+    connectWS();
+  </script>
+</body>
+</html>

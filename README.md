@@ -20,6 +20,18 @@
 
 ---
 
+## 📂 雙平台目錄架構區分
+
+本專案將 **macOS (MacBook / Mac mini) 原版** 與 **Windows PC 專用版** 分開維護，互不干擾並共用 `.venv/`、`bin/` 與 `cache/` 快取：
+
+- **🍎 MacBook / macOS (& Linux) 原版**（由 `./start_ktv.sh` 啟動）：
+  - `server.py`、`static/tv.html`、`static/controller.html`（針對 macOS CoreAudio 原生低延遲設計）。
+- **🪟 Windows 10 / 11 專用版**（由 `start_ktv.bat` 啟動）：
+  - `windows/server.py`、`windows/static/tv.html`、`windows/static/controller.html`（支援全螢幕快捷鍵、WASAPI 優化、VoiceMeeter Banana 背景低延遲橋接與本機驅動安裝／移除管理）。
+  - `windows/manage_voicemeeter.bat`（Server 本機選單式安裝／移除 VoiceMeeter 低延遲引擎工具）。
+
+---
+
 ## 🚀 快速啟動教學
 
 ### 🍎 macOS (MacBook Air / Mac mini)
@@ -31,18 +43,20 @@ git clone https://github.com/ckc1222/home-ktv.git
 cd home-ktv
 chmod +x install_demucs.sh start_ktv.sh
 ./install_demucs.sh   # 獨立安裝 Meta Demucs AI 引擎、FFmpeg 並預載模型權重
-./start_ktv.sh        # 啟動 KTV 伺服器（若尚未執行 install_demucs.sh 也會自動觸發安裝）
+./start_ktv.sh        # 啟動 MacBook 原版 KTV 伺服器 (server.py + static/)
 ```
 
-### 🪟 Windows 10 / 11
+### 🪟 Windows 10 / 11 (專用版)
 
-1. 確認電腦已安裝 [Python 3.10+](https://www.python.org/downloads/)（安裝時請勾選 **"Add Python to PATH"**）。
+1. 確認電腦已安裝 [Python 3.10 ~ 3.14](https://www.python.org/downloads/)（安裝時請勾選 **"Add Python to PATH"**）。
 2. 下載或 Clone 本專案：
    ```cmd
    git clone https://github.com/ckc1222/home-ktv.git
    cd home-ktv
    ```
-3. 雙擊執行 **`install_demucs.bat`**（自動安裝 Meta Demucs AI 模型與靜態 `ffmpeg.exe`，若偵測到 NVIDIA 獨顯會自動啟用 CUDA 加速），接著雙擊 **`start_ktv.bat`** 即可啟動！
+3. 雙擊執行 **`install_demucs.bat`**（自動安裝 Meta Demucs AI 模型與靜態 `ffmpeg.exe`，若偵測到 NVIDIA 獨顯會自動啟用 CUDA 加速）。
+4. 雙擊 **`start_ktv.bat`** 即可啟動 Windows 專用版伺服器（`windows/server.py` + `windows/static/`）！
+5. **（選用）超低延遲麥克風引擎**：可在 Server 本機雙擊 **`windows\manage_voicemeeter.bat`** 或於本機 `http://127.0.0.1:8000/tv` 左下角 `調音 ⚙️` 內決定安裝／啟用／移除 **VoiceMeeter Banana**。
 
 ### 🍓 Raspberry Pi 4 / 5 (Raspberry Pi OS 64-bit)
 
