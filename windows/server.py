@@ -17,6 +17,8 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -81,26 +83,34 @@ class VoicemeeterBridge:
     def __init__(self):
         self._dll = None
         self._logged_in = False
+        self._lock = threading.RLock()
 
     def is_installed(self) -> bool:
         """檢查本機是否已安裝 Windows 版 VoiceMeeter Banana"""
         return os.name == "nt" and os.path.exists(self.DLL_PATH) and os.path.exists(self.EXE_PATH)
 
-    def hide_window(self):
-        """將 VoiceMeeter 視窗最小化至工作列（不使用 SW_HIDE，避免使用者點不開誤以為當機）"""
-        if not self.is_active():
-            return
+    def _find_hwnd(self) -> int:
+        """透過非阻塞 Win32 FindWindowW 檢查 VoiceMeeter 主視窗是否存在（避免無行程時呼叫 DLL 卡死）"""
+        if os.name != "nt":
+            return 0
         try:
-            self._dll.VBVMR_SetParameterFloat(b"Command.Show", ctypes.c_float(1.0))
-            time.sleep(0.1)
             user32 = ctypes.windll.user32
             user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
             user32.FindWindowW.restype = ctypes.c_void_p
+            return int(user32.FindWindowW("VBCABLE0Voicemeeter0MainWindow0", None) or 0)
+        except Exception:
+            return 0
+
+    def hide_window(self):
+        """將 VoiceMeeter 視窗最小化至工作列（不使用 SW_HIDE，避免使用者點不開誤以為當機）"""
+        hwnd = self._find_hwnd()
+        if not hwnd:
+            return
+        try:
+            user32 = ctypes.windll.user32
             user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
             user32.ShowWindow.restype = ctypes.c_int
-            hwnd = user32.FindWindowW("VBCABLE0Voicemeeter0MainWindow0", None)
-            if hwnd:
-                user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+            user32.ShowWindow(ctypes.c_void_p(hwnd), 6)  # SW_MINIMIZE
         except Exception:
             pass
 
@@ -179,26 +189,31 @@ class VoicemeeterBridge:
             return False
 
     def is_active(self) -> bool:
-        """檢查 VoiceMeeter 是否正在執行中"""
-        if not self._ensure_dll():
+        """檢查 VoiceMeeter 是否正在執行中（先以 FindWindowW 非阻塞確認，徹底防止 DLL 共享記憶體死鎖）"""
+        if not self._find_hwnd():
+            if self._logged_in:
+                self.logout()
             return False
-        try:
-            if not self._logged_in:
-                res = self._dll.VBVMR_Login()
-                if res == 0:
-                    self._logged_in = True
-                else:
-                    if res == 1:
-                        self._dll.VBVMR_Logout()
-                    return False
-            vtype = ctypes.c_long(0)
-            if self._dll.VBVMR_GetVoicemeeterType(ctypes.byref(vtype)) == 0 and vtype.value > 0:
-                return True
-            self.logout()
-            return False
-        except Exception:
-            self.logout()
-            return False
+        with self._lock:
+            if not self._ensure_dll():
+                return False
+            try:
+                if not self._logged_in:
+                    res = self._dll.VBVMR_Login()
+                    if res == 0:
+                        self._logged_in = True
+                    else:
+                        if res == 1:
+                            self._dll.VBVMR_Logout()
+                        return False
+                vtype = ctypes.c_long(0)
+                if self._dll.VBVMR_GetVoicemeeterType(ctypes.byref(vtype)) == 0 and vtype.value > 0:
+                    return True
+                self.logout()
+                return False
+            except Exception:
+                self.logout()
+                return False
 
     def _get_str(self, param: str) -> str:
         buf = ctypes.create_unicode_buffer(512)
@@ -296,11 +311,31 @@ class VoicemeeterBridge:
         except Exception:
             return False
 
+    def sync_optimal_buffer(self, target_device: Optional[str] = None):
+        """平時預設維持 128 超低延遲緩衝；僅在輸出為 HDMI / Display Audio 時自動調大至 512 防破音"""
+        if not self.is_active():
+            return
+        try:
+            self._dll.VBVMR_IsParametersDirty()
+            dev = (target_device if target_device is not None else self._get_str("Bus[0].device.name")) or ""
+            low = dev.lower()
+            want_buf = 512.0 if ("hdmi" in low or "display audio" in low) else 128.0
+            cur_buf = self._get_float("Option.buffer.wdm", 0.0)
+            if abs(cur_buf - want_buf) > 1.0:
+                self._dll.VBVMR_SetParameterFloat(b"Option.buffer.wdm", ctypes.c_float(want_buf))
+                time.sleep(0.15)
+                self._dll.VBVMR_SetParameterFloat(b"Command.Restart", ctypes.c_float(1.0))
+        except Exception:
+            pass
+
     def set_output_device(self, device_name: str) -> bool:
-        """切換 VoiceMeeter Bus A1 的 WDM 輸出喇叭／耳機（同時套用於人聲與伴奏）"""
+        """切換 VoiceMeeter Bus A1 的 WDM 輸出喇叭／耳機，並自動切換對應緩衝區 (耳機 128 / HDMI 512)"""
         if not self.is_active() or not device_name:
             return False
         try:
+            low = device_name.lower()
+            wdm_buf = 512.0 if ("hdmi" in low or "display audio" in low) else 128.0
+            self._dll.VBVMR_SetParameterFloat(b"Option.buffer.wdm", ctypes.c_float(wdm_buf))
             self._dll.VBVMR_SetParameterStringW(b"Bus[0].device.wdm", device_name)
             self._dll.VBVMR_SetParameterFloat(b"Bus[0].Mute", ctypes.c_float(0.0))
             self._dll.VBVMR_SetParameterFloat(b"Strip[3].A1", ctypes.c_float(1.0))
@@ -387,6 +422,29 @@ class VoicemeeterBridge:
                 pass
         self._dll = None
 
+    def _run_elevated_setup(self, exe_path: Path, args: str) -> bool:
+        """透過 ShellExecuteW('runas') 彈出 Windows UAC 執行安裝或移除，並等待視窗或行程完成"""
+        try:
+            shell32 = ctypes.windll.shell32
+            shell32.ShellExecuteW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_int,
+            ]
+            shell32.ShellExecuteW.restype = ctypes.c_void_p
+            ret = int(
+                shell32.ShellExecuteW(
+                    None, "runas", str(exe_path), args, str(exe_path.parent), 1
+                )
+                or 0
+            )
+            return ret > 32
+        except Exception:
+            return False
+
     def manage_package_sync(self, action: str) -> Dict:
         """在 Windows Server 本機下載／安裝或移除 VoiceMeeter Banana（會彈出系統管理員 UAC 確認）"""
         if os.name != "nt":
@@ -395,6 +453,7 @@ class VoicemeeterBridge:
         setup_dir = BIN_DIR / "vm_setup"
         setup_dir.mkdir(parents=True, exist_ok=True)
         cached_exe = setup_dir / "voicemeeterprosetup.exe"
+        bat_path = BASE_DIR / "manage_voicemeeter.bat"
 
         if action == "install":
             if self.is_installed():
@@ -413,61 +472,69 @@ class VoicemeeterBridge:
                     return {"ok": False, "message": f"❌ 下載安裝包失敗：{e}"}
             if not cached_exe.exists():
                 return {"ok": False, "message": "❌ 找不到 voicemeeterprosetup.exe 安裝檔"}
-            try:
-                ps_cmd = (
-                    f"Start-Process -FilePath '{cached_exe}' "
-                    f"-ArgumentList '-i -h' -Verb RunAs -Wait"
-                )
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps_cmd],
-                    check=True,
-                    timeout=180,
-                )
+            if self._run_elevated_setup(cached_exe, "-i -h"):
+                for _ in range(30):
+                    time.sleep(0.5)
+                    if self.is_installed():
+                        break
                 return {
                     "ok": True,
                     "reboot_recommended": True,
-                    "message": "✅ VoiceMeeter 安裝完成！請將伺服器【重新開機】讓虛擬音效驅動生效",
+                    "message": "✅ 已啟動安裝程序！完成後請將伺服器【重新開機】讓虛擬音效驅動生效",
                 }
+            try:
+                subprocess.Popen(["explorer.exe", f"/select,{bat_path}"])
             except Exception:
-                return {"ok": False, "message": "⚠️ 已取消系統管理員授權或安裝未完成"}
+                pass
+            return {
+                "ok": False,
+                "message": "⚠️ 背景程序無法直接彈出管理員視窗，已為您開啟資料夾，請直接雙擊 manage_voicemeeter.bat 安裝！",
+            }
 
         elif action == "uninstall":
             if not self.is_installed() and not os.path.exists(self.UNINSTALL_EXE):
                 return {"ok": False, "message": "ℹ️ 本機目前未安裝 VoiceMeeter Banana"}
-            if self.is_active():
+            with self._lock:
+                if self._find_hwnd() and self._ensure_dll() and self._logged_in:
+                    try:
+                        self._dll.VBVMR_SetParameterFloat(
+                            b"Command.Shutdown", ctypes.c_float(1.0)
+                        )
+                    except Exception:
+                        pass
+                self.unload_dll()
+            hwnd = self._find_hwnd()
+            if hwnd:
                 try:
-                    self._dll.VBVMR_SetParameterFloat(b"Command.Shutdown", ctypes.c_float(1.0))
-                    time.sleep(0.6)
+                    ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)
                 except Exception:
                     pass
-            self.unload_dll()
-            for proc in ("voicemeeterpro_x64.exe", "voicemeeterpro.exe", "voicemeeter_x64.exe", "voicemeeter.exe"):
-                subprocess.run(
-                    ["taskkill", "/im", proc, "/f"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            time.sleep(0.5)
+            for _ in range(15):
+                if not self._find_hwnd():
+                    break
+                time.sleep(0.2)
+
             uninst = Path(self.UNINSTALL_EXE) if os.path.exists(self.UNINSTALL_EXE) else cached_exe
             if not uninst.exists():
                 return {"ok": False, "message": "❌ 找不到 VoiceMeeter 移除程式"}
-            try:
-                ps_cmd = (
-                    f"Start-Process -FilePath '{uninst}' "
-                    f"-ArgumentList '-u -h' -Verb RunAs -Wait"
-                )
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps_cmd],
-                    check=True,
-                    timeout=180,
-                )
+            if self._run_elevated_setup(uninst, "-u -h"):
+                for _ in range(30):
+                    time.sleep(0.5)
+                    if not os.path.exists(self.EXE_PATH):
+                        break
                 return {
                     "ok": True,
                     "reboot_recommended": True,
-                    "message": "✅ VoiceMeeter 已移除！建議將伺服器【重新開機】完整卸載驅動（記得把 Windows 喇叭切回原耳機）",
+                    "message": "✅ 已啟動移除程序！完成後建議將伺服器【重新開機】（記得把 Windows 喇叭切回原耳機）",
                 }
+            try:
+                subprocess.Popen(["explorer.exe", f"/select,{bat_path}"])
             except Exception:
-                return {"ok": False, "message": "⚠️ 已取消系統管理員授權或移除未完成"}
+                pass
+            return {
+                "ok": False,
+                "message": "⚠️ 背景程序無法直接彈出管理員視窗，已為您開啟資料夾，請直接雙擊 manage_voicemeeter.bat 移除！",
+            }
 
         return {"ok": False, "message": "未知指令"}
 
@@ -571,7 +638,7 @@ class KTVRoomState:
             for s in self.queue
         ]
         vm_installed = vm_bridge.is_installed()
-        vm_running = vm_bridge.is_active()
+        vm_running = vm_bridge.is_active() if self.voicemeeter_enabled else False
         vm_active = bool(self.voicemeeter_enabled and vm_running)
         mic_enabled_out = self.mic_enabled
         if vm_active:
@@ -604,6 +671,7 @@ class KTVRoomState:
 
 room = KTVRoomState()
 if room.voicemeeter_enabled:
+    vm_bridge.sync_optimal_buffer()
     vm_bridge.hide_window()
 connected_clients: List[WebSocket] = []
 downloading_tasks: Dict[str, asyncio.Task] = {}
@@ -611,12 +679,12 @@ ai_tasks: Dict[str, asyncio.Task] = {}
 
 
 async def broadcast(payload: dict):
-    """將訊息廣播給所有連線中的 WebSocket 用戶端，並自動清理已斷線的連線"""
+    """將訊息廣播給所有連線中的 WebSocket 用戶端，並自動清理已斷線或逾時的連線"""
     dead = []
     message = json.dumps(payload, ensure_ascii=False)
-    for ws in connected_clients:
+    for ws in list(connected_clients):
         try:
-            await ws.send_text(message)
+            await asyncio.wait_for(ws.send_text(message), timeout=1.5)
         except Exception:
             dead.append(ws)
     for ws in dead:
@@ -629,39 +697,66 @@ async def broadcast_state():
     await broadcast(room.to_dict())
 
 
+_download_lock = threading.Lock()
+
+
 def download_video_sync(video_id: str) -> bool:
-    """使用最新獨立版 yt-dlp + deno 在背景下載高品質 MP4"""
+    """使用最新獨立版 yt-dlp 在背景下載高品質 MP4（含 Windows 檔案鎖保護與多客戶端備援）"""
     if not re.match(r"^[A-Za-z0-9_-]{6,20}$", video_id):
         return False
     target = CACHE_DIR / f"{video_id}.mp4"
     if is_video_cached(video_id):
         return True
 
-    temp_target = CACHE_DIR / f"{video_id}.temp.mp4"
-    yt_dlp_name = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
-    yt_dlp_bin = (
-        str(BIN_DIR / yt_dlp_name) if (BIN_DIR / yt_dlp_name).exists() else "yt-dlp"
-    )
-    cmd = [
-        yt_dlp_bin,
-        "--no-playlist",
-        "--sleep-interval",
-        "0",
-        "-f",
-        "18/best[ext=mp4][acodec!=none][vcodec!=none]/best[ext=mp4]",
-        "-o",
-        str(temp_target),
-        f"https://www.youtube.com/watch?v={video_id}",
-    ]
-    try:
-        subprocess.run(cmd, check=True, timeout=120)
-        if temp_target.exists() and temp_target.stat().st_size > 100_000:
-            if target.exists():
-                target.unlink()
-            temp_target.rename(target)
+    with _download_lock:
+        if is_video_cached(video_id):
             return True
-    except Exception as e:
-        print(f"[yt-dlp cache] Failed for {video_id}: {e}")
+        temp_target = CACHE_DIR / f"{video_id}.temp.mp4"
+        yt_dlp_name = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
+        yt_dlp_bin = (
+            [str(BIN_DIR / yt_dlp_name)]
+            if (BIN_DIR / yt_dlp_name).exists()
+            else [sys.executable, "-m", "yt_dlp"]
+        )
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        attempts = [
+            yt_dlp_bin
+            + [
+                "--no-playlist",
+                "--sleep-interval",
+                "0",
+                "-f",
+                "18/best[ext=mp4][acodec!=none][vcodec!=none]/best[ext=mp4]",
+                "-o",
+                str(temp_target),
+                url,
+            ],
+            yt_dlp_bin
+            + [
+                "--no-playlist",
+                "--sleep-interval",
+                "0",
+                "--extractor-args",
+                "youtube:player_client=mweb,tv",
+                "-f",
+                "18/best[ext=mp4][acodec!=none][vcodec!=none]/best[ext=mp4]",
+                "-o",
+                str(temp_target),
+                url,
+            ],
+        ]
+        for cmd in attempts:
+            try:
+                if temp_target.exists():
+                    temp_target.unlink()
+                subprocess.run(cmd, check=True, timeout=90)
+                if temp_target.exists() and temp_target.stat().st_size > 100_000:
+                    if target.exists():
+                        target.unlink()
+                    temp_target.rename(target)
+                    return True
+            except Exception as e:
+                print(f"[yt-dlp cache] Attempt failed for {video_id}: {e}")
     return False
 
 
@@ -983,10 +1078,8 @@ async def api_vm_manage(request: Request):
 
 @app.get("/api/vm_level")
 async def api_vm_level():
-    """回傳 VoiceMeeter Strip[0] 即時收音音量 (0~100)，驅動網頁原版人聲 Meter"""
-    if not (room.voicemeeter_enabled and room.mic_enabled and vm_bridge.is_active()):
-        return {"level": 0}
-    return {"level": vm_bridge.get_mic_level()}
+    """相容舊版快取分頁的空端點（避免背景高頻呼叫 DLL）"""
+    return {"level": 0}
 
 
 @app.get("/api/search")
@@ -1211,6 +1304,7 @@ async def websocket_endpoint(ws: WebSocket):
                         if ok:
                             room.voicemeeter_enabled = True
                             room.mic_enabled = True
+                            vm_bridge.sync_optimal_buffer()
                             vm_bridge.apply_mic(
                                 mic_enabled=True, mic_volume=room.mic_volume
                             )

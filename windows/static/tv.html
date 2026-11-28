@@ -702,6 +702,7 @@
       if (roomState.voicemeeter_active && sinkId) {
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ action: 'set_vm_device', kind: 'output', device: sinkId }));
+          setTimeout(refreshAudioDevices, 600);
         }
         return;
       }

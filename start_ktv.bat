@@ -24,8 +24,8 @@ if not exist "bin" mkdir bin
 if not exist "cache" mkdir cache
 
 if not exist "bin\yt-dlp.exe" (
-    echo ⬇️ 正在下載最新版 yt-dlp.exe ^(Windows^)...
-    curl -L -s "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -o "bin\yt-dlp.exe"
+    echo ⬇️ 正在下載最新版 yt-dlp.exe ^(Windows Nightly^)...
+    curl -L -s "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe" -o "bin\yt-dlp.exe"
 )
 
 if not exist "bin\deno.exe" (
