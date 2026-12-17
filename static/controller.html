@@ -442,6 +442,35 @@
           <input type="range" id="ctrlMusicVol" min="0" max="100" value="85" style="flex:1; accent-color:#10b981;" onchange="sendRemoteMicUpdate()" />
           <span id="ctrlMusicVolVal" style="width:45px; text-align:right;">85%</span>
         </div>
+
+        <hr style="border:none; border-top:1px solid rgba(255,255,255,0.12); margin:4px 0;" />
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="ctrlMasterLimiter" checked onchange="sendRemoteMicUpdate('🛡️ 已更新總輸出限幅保護')" />
+            <span>🛡️ 總輸出限幅保護（保護劇院喇叭）</span>
+          </label>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:10px;" id="ctrlLimiterDbRow">
+          <span style="width:95px; color:var(--muted);">🔊 限幅上限</span>
+          <input type="range" id="ctrlLimiterDb" min="-12" max="0" step="1" value="-3" style="flex:1; accent-color:#f59e0b;" onchange="sendRemoteMicUpdate()" />
+          <span id="ctrlLimiterDbVal" style="width:52px; text-align:right;">-3 dB</span>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="ctrlKtvAec" onchange="sendRemoteMicUpdate('🎧 已切換 KTV 伴奏參考消回音')" />
+            <span>🎧 KTV 伴奏消回音（僅抵消伴奏漏音）</span>
+          </label>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="ctrlAntiHowl" onchange="sendRemoteMicUpdate('🛡️ 已切換防嘯叫高頻抑制')" />
+            <span>🔇 防喇叭嘯叫高頻抑制</span>
+          </label>
+        </div>
       </div>
     </div>
 
@@ -547,6 +576,16 @@
         document.getElementById('ctrlReverbVal').textContent = `${roomState.reverb_level ?? 45}%`;
         document.getElementById('ctrlMusicVol').value = roomState.volume ?? 85;
         document.getElementById('ctrlMusicVolVal').textContent = `${roomState.volume ?? 85}%`;
+        const limChk = document.getElementById('ctrlMasterLimiter');
+        if (limChk) {
+          limChk.checked = roomState.master_limiter_enabled ?? true;
+          const limDb = roomState.master_limiter_db ?? -3;
+          document.getElementById('ctrlLimiterDb').value = limDb;
+          document.getElementById('ctrlLimiterDbVal').textContent = `${limDb} dB`;
+          document.getElementById('ctrlLimiterDbRow').style.opacity = limChk.checked ? '1' : '0.45';
+          document.getElementById('ctrlKtvAec').checked = !!roomState.ktv_aec_enabled;
+          document.getElementById('ctrlAntiHowl').checked = !!roomState.anti_howl;
+        }
       }
 
       renderQueue();
@@ -560,19 +599,33 @@
       });
     }
 
-    function sendRemoteMicUpdate() {
+    function sendRemoteMicUpdate(toastMsg) {
       const micVol = parseInt(document.getElementById('ctrlMicVol').value, 10);
       const rev = parseInt(document.getElementById('ctrlReverb').value, 10);
       const musVol = parseInt(document.getElementById('ctrlMusicVol').value, 10);
+      const limEnabled = document.getElementById('ctrlMasterLimiter').checked;
+      const limDb = parseInt(document.getElementById('ctrlLimiterDb').value, 10);
+      const ktvAec = document.getElementById('ctrlKtvAec').checked;
+      const antiHowl = document.getElementById('ctrlAntiHowl').checked;
       document.getElementById('ctrlMicVolVal').textContent = `${micVol}%`;
       document.getElementById('ctrlReverbVal').textContent = `${rev}%`;
       document.getElementById('ctrlMusicVolVal').textContent = `${musVol}%`;
-      sendAction({
+      document.getElementById('ctrlLimiterDbVal').textContent = `${limDb} dB`;
+      document.getElementById('ctrlLimiterDbRow').style.opacity = limEnabled ? '1' : '0.45';
+      const payload = {
         action: 'update_mic',
         mic_volume: micVol,
         reverb_level: rev,
-        volume: musVol
-      });
+        volume: musVol,
+        master_limiter_enabled: limEnabled,
+        master_limiter_db: limDb,
+        ktv_aec_enabled: ktvAec,
+        anti_howl: antiHowl
+      };
+      if (typeof toastMsg === 'string' && toastMsg) {
+        payload.toast = toastMsg;
+      }
+      sendAction(payload);
     }
 
     function renderQueue() {

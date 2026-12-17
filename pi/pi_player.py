@@ -512,6 +512,9 @@ class HomeKTVPiPlayer:
 
         if ev == "file-loaded":
             self._file_loaded_event.set()
+            # Ensure newly opened mpv audio stream routes into Limiter / AEC Reference Sink
+            if self.mic.mpv_target_sink:
+                self.mic.route_mpv_stream(self.mic.mpv_target_sink)
             return
 
         if ev == "end-file":
@@ -592,12 +595,15 @@ class HomeKTVPiPlayer:
         volume = max(0, min(100, int(state.get("volume", 85))))
         await self.mpv.set_property("volume", volume)
 
-        # 2. Microphone & Reverb (PipeWire / PulseAudio / SoX)
+        # 2. Master Output Limiter, KTV Music-Only AEC & Microphone (PipeWire / Pulse / SoX)
         self.mic.update(
             enabled=bool(state.get("mic_enabled", False)),
             volume=int(state.get("mic_volume", 100)),
             reverb=int(state.get("reverb_level", 0)),
             anti_howl=bool(state.get("anti_howl", False)),
+            master_limiter_enabled=bool(state.get("master_limiter_enabled", True)),
+            master_limiter_db=int(state.get("master_limiter_db", -3)),
+            ktv_aec_enabled=bool(state.get("ktv_aec_enabled", False)),
         )
 
         # 3. Song & Vocal / Pitch handling

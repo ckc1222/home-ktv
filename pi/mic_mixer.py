@@ -1,20 +1,26 @@
-"""Selectable Linux microphone mixer for Raspberry Pi 4 Home KTV.
+"""Selectable Linux audio & microphone pipeline for Raspberry Pi 4 Home KTV.
 
-Supports three selectable modes (`--mic-mode`):
-1. `pipewire` (Route A, default):
-   - Ultra-low-latency PipeWire native `filter-chain` (~15-30ms) with:
-     * Built-in 100Hz high-pass filter (removes plosives / protects subwoofer)
-     * Optional built-in KTV Hall Reverb convolver (generated stereo IR WAV)
-     * Optional anti-howl low-pass filter (7.5kHz)
-     * Optional LADSPA Lookahead Limiter (`swh-plugins`, -3dB ceiling) to protect
-       home theater tweeters (e.g. Onkyo AVR speakers) from sudden peaks/feedback
-   - Automatically falls back to `pw-loopback` -> `pactl module-loopback` -> `sox`
-     if PipeWire filter-chain is unavailable.
-2. `external` (Route B — External Hardware KTV Mixer / Preamp):
-   - Disables Pi 4 software mic loopback completely so phone mic toggles never
-     create accidental double-echo or feedback.
-3. `sox`:
-   - Legacy SoX monitoring + reverb fallback.
+Provides three coordinated PipeWire DSP blocks controllable live from the phone UI or CLI:
+
+1. Master Output Limiter Sink (`home_ktv_master_limiter`):
+   - Virtual PipeWire Audio/Sink with SWH `fastLookaheadLimiter` (configurable ceiling
+     -12 dB .. 0 dB, default -3 dB) that protects home theater speakers (e.g. Onkyo AVR
+     tweeters) across BOTH mpv backing track AND microphone vocals.
+
+2. KTV Music-Only Acoustic Echo Canceller (`ktv_aec_music_ref` -> `ktv_aec_mic_clean`):
+   - Uses PipeWire `libpipewire-module-echo-cancel` (WebRTC AEC) tuned specifically for
+     singing (AGC / Noise Suppression / Voice Detection DISABLED so long singing notes
+     are not ducked or muffled).
+   - Routes ONLY mpv's backing track as the AEC reference (`ktv_aec_music_ref`).
+     The singer's mic output NEVER enters the AEC reference, preventing self-cancellation.
+
+3. Selectable Microphone Monitoring (`--mic-mode pipewire|external|sox`):
+   - `pipewire` (Route A, default): PipeWire native `filter-chain` (~15-30ms) with
+     100Hz HPF, optional KTV Hall Reverb convolver, optional 7.5kHz anti-howl LPF,
+     and per-mic limiter.
+   - `external` (Route B): External hardware KTV mixer/preamp; disables Pi software
+     mic loopback completely while still allowing the Master Output Limiter for mpv.
+   - `sox`: Legacy SoX fallback.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import random
 import shutil
 import struct
 import subprocess
+import time
 import wave
 from pathlib import Path
 from typing import Optional
@@ -33,7 +40,13 @@ from typing import Optional
 logger = logging.getLogger("pi_ktv.mic")
 
 REVERB_IR_PATH = Path("/tmp/home-ktv-reverb-ir.wav")
-PIPEWIRE_CONF_PATH = Path("/tmp/home-ktv-mic-chain.conf")
+PIPEWIRE_MIC_CONF_PATH = Path("/tmp/home-ktv-mic-chain.conf")
+PIPEWIRE_LIMITER_CONF_PATH = Path("/tmp/home-ktv-master-limiter.conf")
+PIPEWIRE_AEC_CONF_PATH = Path("/tmp/home-ktv-aec.conf")
+
+MASTER_LIMITER_SINK = "home_ktv_master_limiter"
+AEC_MUSIC_REF_SINK = "ktv_aec_music_ref"
+AEC_MIC_CLEAN_SOURCE = "ktv_aec_mic_clean"
 
 SWH_LIMITER_CANDIDATES = [
     "/usr/lib/ladspa/fast_lookahead_limiter_1913.so",
@@ -60,19 +73,18 @@ def _generate_ktv_ir_wav(
         return path
 
     n_frames = int(sample_rate * duration)
-    rng = random.Random(1222)  # deterministic pleasant hall tail
+    rng = random.Random(1222)
     frames = bytearray()
 
     for i in range(n_frames):
         t = i / n_frames
         env = ((1.0 - t) ** decay) * 0.28
-        # Small pre-delay (~18ms) keeps dry vocals crisp
         if i < int(sample_rate * 0.018):
             left = 0.0
             right = 0.0
         else:
-            left = (rng.uniform(-1.0, 1.0)) * env
-            right = (rng.uniform(-1.0, 1.0)) * env
+            left = rng.uniform(-1.0, 1.0) * env
+            right = rng.uniform(-1.0, 1.0) * env
         li = max(-32767, min(32767, int(left * 32767)))
         ri = max(-32767, min(32767, int(right * 32767)))
         frames.extend(struct.pack("<hh", li, ri))
@@ -86,8 +98,21 @@ def _generate_ktv_ir_wav(
     return path
 
 
+def _terminate_proc(proc: Optional[subprocess.Popen]) -> None:
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 class LinuxMicMixer:
-    """Manages selectable microphone monitoring, reverb, and speaker protection on Pi 4."""
+    """Coordinates Pi 4 Master Output Limiter, KTV Music-Only AEC, and Mic Monitor."""
 
     VALID_MODES = ("pipewire", "external", "sox")
 
@@ -103,15 +128,23 @@ class LinuxMicMixer:
         self.playback_device = playback_device
         self.latency_ms = latency_ms
 
+        # Current synced state
         self._enabled = False
         self._volume = 100
         self._reverb = 0
         self._anti_howl = False
+        self._master_limiter_enabled = False
+        self._master_limiter_db = -3
+        self._ktv_aec_enabled = False
 
-        self._proc: Optional[subprocess.Popen] = None
+        # Subprocesses / handles
+        self._limiter_proc: Optional[subprocess.Popen] = None
+        self._aec_proc: Optional[subprocess.Popen] = None
+        self._mic_proc: Optional[subprocess.Popen] = None
         self._pactl_module_id: Optional[str] = None
         self._active_backend: str = "none"
 
+        # Capabilities
         self._has_pipewire = shutil.which("pipewire") is not None
         self._has_pw_loopback = shutil.which("pw-loopback") is not None
         self._has_pactl = shutil.which("pactl") is not None
@@ -129,57 +162,374 @@ class LinuxMicMixer:
                 self._has_sox,
             )
 
+    @property
+    def mpv_target_sink(self) -> Optional[str]:
+        """Return the PipeWire/Pulse sink name mpv should output to right now."""
+        if self._aec_proc is not None:
+            return AEC_MUSIC_REF_SINK
+        if self._limiter_proc is not None:
+            return MASTER_LIMITER_SINK
+        return self.playback_device
+
     def update(
         self,
         enabled: bool,
         volume: int = 100,
         reverb: int = 0,
         anti_howl: bool = False,
-    ) -> None:
-        """Apply new mic state from KTVRoomState."""
-        if self.preferred_mode == "external":
-            # Hardware mixer handles mic; never start software loopback
-            return
-
+        master_limiter_enabled: bool = True,
+        master_limiter_db: int = -3,
+        ktv_aec_enabled: bool = False,
+    ) -> bool:
+        """Apply new audio/mic state. Returns True if mpv's target sink changed."""
         volume = max(0, min(200, int(volume)))
         reverb = max(0, min(100, int(reverb)))
         anti_howl = bool(anti_howl)
+        master_limiter_enabled = bool(master_limiter_enabled)
+        master_limiter_db = max(-12, min(0, int(master_limiter_db)))
+        ktv_aec_enabled = bool(ktv_aec_enabled) and self.preferred_mode == "pipewire"
 
-        if not enabled:
-            if self._enabled:
-                self.stop()
-            self._enabled = False
-            self._volume = volume
-            self._reverb = reverb
-            self._anti_howl = anti_howl
+        prev_mpv_sink = self.mpv_target_sink
+
+        # 1. Master Output Limiter Sink (applies in ALL modes, including external!)
+        limiter_changed = (
+            master_limiter_enabled != self._master_limiter_enabled
+            or (master_limiter_enabled and master_limiter_db != self._master_limiter_db)
+        )
+        self._master_limiter_enabled = master_limiter_enabled
+        self._master_limiter_db = master_limiter_db
+
+        if limiter_changed:
+            self._stop_master_limiter()
+            if self._master_limiter_enabled and self._has_pipewire:
+                self._start_master_limiter()
+
+        # 2. KTV Music-Only AEC (only active when mic is enabled in pipewire mode)
+        want_aec = ktv_aec_enabled and enabled and self._has_pipewire
+        aec_changed = (
+            want_aec != (self._aec_proc is not None)
+            or (want_aec and limiter_changed)
+        )
+        self._ktv_aec_enabled = ktv_aec_enabled
+
+        if aec_changed:
+            self._stop_ktv_aec()
+            if want_aec:
+                self._start_ktv_aec()
+
+        # 3. Microphone monitoring pipeline
+        if self.preferred_mode != "external":
+            if not enabled:
+                if self._enabled:
+                    self._stop_mic()
+                self._enabled = False
+                self._volume = volume
+                self._reverb = reverb
+                self._anti_howl = anti_howl
+            else:
+                need_mic_restart = (
+                    not self._enabled
+                    or self._anti_howl != anti_howl
+                    or (self._reverb > 0) != (reverb > 0)
+                    or (reverb > 0 and abs(self._reverb - reverb) >= 12)
+                    or (self._active_backend == "sox" and abs(self._volume - volume) >= 10)
+                    or limiter_changed
+                    or aec_changed
+                )
+                self._enabled = True
+                self._volume = volume
+                self._reverb = reverb
+                self._anti_howl = anti_howl
+
+                if need_mic_restart:
+                    self._stop_mic()
+                    # Brief pause if virtual PipeWire nodes were just spawned
+                    if limiter_changed or aec_changed:
+                        time.sleep(0.15)
+                    self._start_mic()
+                else:
+                    self._apply_volume()
+
+        new_mpv_sink = self.mpv_target_sink
+        if new_mpv_sink != prev_mpv_sink:
+            self.route_mpv_stream(new_mpv_sink)
+            return True
+        return False
+
+    def route_mpv_stream(self, target_sink: Optional[str] = None) -> None:
+        """Move any active mpv sink-input to the desired PipeWire/Pulse sink."""
+        if not self._has_pactl:
+            return
+        sink = target_sink if target_sink is not None else self.mpv_target_sink
+        if not sink:
+            try:
+                sink = subprocess.check_output(
+                    ["pactl", "get-default-sink"], text=True, stderr=subprocess.DEVNULL
+                ).strip()
+            except Exception:
+                return
+        if not sink:
             return
 
-        need_restart = (
-            not self._enabled
-            or self._anti_howl != anti_howl
-            or (self._reverb > 0) != (reverb > 0)
-            or (reverb > 0 and abs(self._reverb - reverb) >= 12)
-            or (self._active_backend == "sox" and abs(self._volume - volume) >= 10)
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "sink-inputs"], text=True, stderr=subprocess.DEVNULL
+            )
+            current_id = None
+            for line in out.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Sink Input #"):
+                    current_id = stripped.split("#", 1)[1].strip()
+                elif current_id and (
+                    'application.name = "mpv"' in stripped
+                    or 'application.process.binary = "mpv"' in stripped
+                ):
+                    subprocess.run(
+                        ["pactl", "move-sink-input", current_id, sink],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    logger.info("已將 mpv 伴奏音訊路由至: %s", sink)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 1. Master Output Limiter Sink (PipeWire filter-chain Audio/Sink)
+    # ------------------------------------------------------------------
+    def _build_master_limiter_conf(self) -> Path:
+        quantum = max(128, int(48000 * (self.latency_ms / 1000.0)))
+        limit_db = float(self._master_limiter_db)
+
+        play_target = (
+            f'                target.object = "{self.playback_device}"\n'
+            if self.playback_device
+            else ""
         )
 
-        self._enabled = True
-        self._volume = volume
-        self._reverb = reverb
-        self._anti_howl = anti_howl
-
-        if need_restart:
-            self.stop()
-            self._start()
+        if self._swh_limiter_so:
+            nodes_block = f"""                    {{
+                        type   = ladspa
+                        name   = master_lim
+                        plugin = "{self._swh_limiter_so}"
+                        label  = fastLookaheadLimiter
+                        control = {{
+                            "Input gain (dB)" = 0.0
+                            "Limit (dB)" = {limit_db:.1f}
+                            "Release time (s)" = 0.12
+                        }}
+                    }}"""
+            inputs_ports = '[ "master_lim:Input 1" "master_lim:Input 2" ]'
+            outputs_ports = '[ "master_lim:Output 1" "master_lim:Output 2" ]'
         else:
-            self._apply_volume()
+            # Fallback gain attenuation ceiling if swh-plugins is not installed
+            linear_gain = round(10.0 ** (limit_db / 20.0), 4)
+            nodes_block = f"""                    {{
+                        type   = builtin
+                        name   = gain_l
+                        label  = gain
+                        control = {{ "Gain" = {linear_gain} }}
+                    }}
+                    {{
+                        type   = builtin
+                        name   = gain_r
+                        label  = gain
+                        control = {{ "Gain" = {linear_gain} }}
+                    }}"""
+            inputs_ports = '[ "gain_l:In" "gain_r:In" ]'
+            outputs_ports = '[ "gain_l:Out" "gain_r:Out" ]'
 
-    def _start(self) -> None:
+        conf = f"""context.properties = {{
+    log.level = 1
+    default.clock.rate = 48000
+    default.clock.quantum = {quantum}
+}}
+
+context.spa-libs = {{
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}}
+
+context.modules = [
+    {{ name = libpipewire-module-rt
+        flags = [ ifexists nofail ]
+    }}
+    {{ name = libpipewire-module-protocol-native }}
+    {{ name = libpipewire-module-client-node }}
+    {{ name = libpipewire-module-adapter }}
+    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "Home KTV Master Limiter ({self._master_limiter_db} dB)"
+            media.name       = "Home KTV Master Limiter"
+            filter.graph = {{
+                nodes = [
+{nodes_block}
+                ]
+                inputs  = {inputs_ports}
+                outputs = {outputs_ports}
+            }}
+            capture.props = {{
+                node.name      = "{MASTER_LIMITER_SINK}"
+                media.class    = "Audio/Sink"
+                audio.channels = 2
+                audio.position = [ FL FR ]
+                audio.rate     = 48000
+                node.latency   = "{quantum}/48000"
+            }}
+            playback.props = {{
+                node.name      = "{MASTER_LIMITER_SINK}_out"
+                node.passive   = true
+                audio.channels = 2
+                audio.position = [ FL FR ]
+                audio.rate     = 48000
+                node.latency   = "{quantum}/48000"
+{play_target}            }}
+        }}
+    }}
+]
+"""
+        PIPEWIRE_LIMITER_CONF_PATH.write_text(conf, encoding="utf-8")
+        return PIPEWIRE_LIMITER_CONF_PATH
+
+    def _start_master_limiter(self) -> bool:
+        try:
+            conf = self._build_master_limiter_conf()
+            self._limiter_proc = subprocess.Popen(
+                ["pipewire", "-c", str(conf)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.info(
+                "已啟動 PipeWire 總輸出限幅保護 Sink (%s, 上限=%d dB, SWH=%s)",
+                MASTER_LIMITER_SINK,
+                self._master_limiter_db,
+                bool(self._swh_limiter_so),
+            )
+            return True
+        except Exception as exc:
+            logger.warning("啟動 PipeWire 總輸出限幅 Sink 失敗: %s", exc)
+            self._limiter_proc = None
+            return False
+
+    def _stop_master_limiter(self) -> None:
+        _terminate_proc(self._limiter_proc)
+        self._limiter_proc = None
+
+    # ------------------------------------------------------------------
+    # 2. KTV Music-Only AEC (PipeWire libpipewire-module-echo-cancel)
+    # ------------------------------------------------------------------
+    def _build_ktv_aec_conf(self) -> Path:
+        quantum = max(128, int(48000 * (self.latency_ms / 1000.0)))
+
+        cap_target = (
+            f'                target.object = "{self.capture_device}"\n'
+            if self.capture_device
+            else ""
+        )
+        downstream_sink = (
+            MASTER_LIMITER_SINK if self._limiter_proc is not None else self.playback_device
+        )
+        play_target = (
+            f'                target.object = "{downstream_sink}"\n'
+            if downstream_sink
+            else ""
+        )
+
+        # KTV tuning: keep linear echo cancellation against mpv backing track,
+        # but DISABLE AGC, Noise Suppression, and Voice Detection so singing stays natural!
+        conf = f"""context.properties = {{
+    log.level = 1
+    default.clock.rate = 48000
+    default.clock.quantum = {quantum}
+}}
+
+context.spa-libs = {{
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}}
+
+context.modules = [
+    {{ name = libpipewire-module-rt
+        flags = [ ifexists nofail ]
+    }}
+    {{ name = libpipewire-module-protocol-native }}
+    {{ name = libpipewire-module-client-node }}
+    {{ name = libpipewire-module-adapter }}
+    {{ name = libpipewire-module-echo-cancel
+        args = {{
+            library.name = aec/libspa-aec-webrtc
+            node.latency = "{quantum}/48000"
+            aec.args = {{
+                webrtc.gain_control = false
+                webrtc.extended_filter = true
+                webrtc.high_pass_filter = true
+                webrtc.noise_suppression = false
+                webrtc.voice_detection = false
+            }}
+            capture.props = {{
+                node.name      = "ktv_aec_raw_mic"
+                audio.channels = 1
+                audio.rate     = 48000
+{cap_target}            }}
+            source.props = {{
+                node.name        = "{AEC_MIC_CLEAN_SOURCE}"
+                node.description = "Home KTV Clean Mic (Music-Ref AEC)"
+                media.class      = "Audio/Source"
+                audio.channels   = 1
+                audio.rate       = 48000
+            }}
+            sink.props = {{
+                node.name        = "{AEC_MUSIC_REF_SINK}"
+                node.description = "Home KTV Music Reference Sink (AEC)"
+                media.class      = "Audio/Sink"
+                audio.channels   = 2
+                audio.position   = [ FL FR ]
+                audio.rate       = 48000
+            }}
+            playback.props = {{
+                node.name      = "ktv_aec_music_out"
+                audio.channels = 2
+                audio.position = [ FL FR ]
+                audio.rate     = 48000
+{play_target}            }}
+        }}
+    }}
+]
+"""
+        PIPEWIRE_AEC_CONF_PATH.write_text(conf, encoding="utf-8")
+        return PIPEWIRE_AEC_CONF_PATH
+
+    def _start_ktv_aec(self) -> bool:
+        try:
+            conf = self._build_ktv_aec_conf()
+            self._aec_proc = subprocess.Popen(
+                ["pipewire", "-c", str(conf)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.info(
+                "已啟動 KTV 伴奏參考消回音 (Ref=%s -> CleanMic=%s，不影響人聲直通)",
+                AEC_MUSIC_REF_SINK,
+                AEC_MIC_CLEAN_SOURCE,
+            )
+            return True
+        except Exception as exc:
+            logger.warning("啟動 PipeWire KTV AEC 失敗: %s", exc)
+            self._aec_proc = None
+            return False
+
+    def _stop_ktv_aec(self) -> None:
+        _terminate_proc(self._aec_proc)
+        self._aec_proc = None
+
+    # ------------------------------------------------------------------
+    # 3. Microphone monitoring pipeline
+    # ------------------------------------------------------------------
+    def _start_mic(self) -> None:
         if self.preferred_mode == "sox":
             if self._has_sox and self._start_sox_reverb():
                 return
 
         if self.preferred_mode == "pipewire":
-            # Prefer PipeWire native filter-chain (low latency + built-in reverb + limiter)
             if self._has_pipewire and self._start_pipewire_filter_chain():
                 return
             if self._has_pw_loopback and self._start_pw_loopback():
@@ -194,11 +544,11 @@ class LinuxMicMixer:
         )
 
     def _build_pipewire_filter_conf(self) -> Path:
-        """Generate a PipeWire filter-chain config with HPF, optional Reverb & Limiter."""
         quantum = max(128, int(48000 * (self.latency_ms / 1000.0)))
         wet_gain = round((self._reverb / 100.0) * 0.85, 3)
         use_reverb = self._reverb > 0
-        use_limiter = self._swh_limiter_so is not None
+        # If Master Limiter Sink is active, mic goes into it; otherwise keep per-mic limiter
+        use_local_limiter = (self._swh_limiter_so is not None) and (self._limiter_proc is None)
 
         nodes = [
             """                    {
@@ -252,8 +602,7 @@ class LinuxMicMixer:
             links.append('                    { output = "rev_conv:Out" input = "dry_wet_mix:In 2" }')
             last_node = "dry_wet_mix"
 
-        if use_limiter:
-            # SWH fastLookaheadLimiter: protects Onkyo AVR tweeters (-3 dB ceiling)
+        if use_local_limiter:
             nodes.append(
                 f"""                    {{
                         type   = ladspa
@@ -262,7 +611,7 @@ class LinuxMicMixer:
                         label  = fastLookaheadLimiter
                         control = {{
                             "Input gain (dB)" = 0.0
-                            "Limit (dB)" = -3.0
+                            "Limit (dB)" = {float(self._master_limiter_db):.1f}
                             "Release time (s)" = 0.15
                         }}
                     }}"""
@@ -275,14 +624,23 @@ class LinuxMicMixer:
             output_ports = f'[ "{last_node}:Out" ]'
             playback_channels = 1
 
+        # Capture from AEC clean mic if KTV AEC is running, else raw mic
+        effective_capture = (
+            AEC_MIC_CLEAN_SOURCE if self._aec_proc is not None else self.capture_device
+        )
+        # Output to Master Limiter Sink if running, else physical sink (NEVER into AEC ref!)
+        effective_playback = (
+            MASTER_LIMITER_SINK if self._limiter_proc is not None else self.playback_device
+        )
+
         cap_target = (
-            f'                target.object = "{self.capture_device}"\n'
-            if self.capture_device
+            f'                target.object = "{effective_capture}"\n'
+            if effective_capture
             else ""
         )
         play_target = (
-            f'                target.object = "{self.playback_device}"\n'
-            if self.playback_device
+            f'                target.object = "{effective_playback}"\n'
+            if effective_playback
             else ""
         )
 
@@ -340,13 +698,13 @@ context.modules = [
     }}
 ]
 """
-        PIPEWIRE_CONF_PATH.write_text(conf, encoding="utf-8")
-        return PIPEWIRE_CONF_PATH
+        PIPEWIRE_MIC_CONF_PATH.write_text(conf, encoding="utf-8")
+        return PIPEWIRE_MIC_CONF_PATH
 
     def _start_pipewire_filter_chain(self) -> bool:
         try:
             conf_path = self._build_pipewire_filter_conf()
-            self._proc = subprocess.Popen(
+            self._mic_proc = subprocess.Popen(
                 ["pipewire", "-c", str(conf_path)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -354,10 +712,10 @@ context.modules = [
             self._active_backend = "pipewire-filter-chain"
             self._apply_volume()
             logger.info(
-                "已啟動 PipeWire 低延遲麥克風管線 (latency~%dms, reverb=%d%%, limiter=%s, anti_howl=%s)",
+                "已啟動 PipeWire 低延遲麥克風管線 (latency~%dms, reverb=%d%%, aec=%s, anti_howl=%s)",
                 self.latency_ms,
                 self._reverb,
-                bool(self._swh_limiter_so),
+                self._aec_proc is not None,
                 self._anti_howl,
             )
             return True
@@ -379,7 +737,7 @@ context.modules = [
             cmd.extend(["-P", self.playback_device])
 
         try:
-            self._proc = subprocess.Popen(
+            self._mic_proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -441,7 +799,7 @@ context.modules = [
             cmd.extend(["reverb", str(reverberance), "50", "80", "100", "20", "0"])
 
         try:
-            self._proc = subprocess.Popen(
+            self._mic_proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -492,17 +850,9 @@ context.modules = [
             return -60.0
         return max(-40.0, min(12.0, 20.0 * math.log10(volume / 100.0)))
 
-    def stop(self) -> None:
-        if self._proc is not None:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=2)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self._proc = None
+    def _stop_mic(self) -> None:
+        _terminate_proc(self._mic_proc)
+        self._mic_proc = None
 
         if self._pactl_module_id is not None and self._has_pactl:
             try:
@@ -516,3 +866,9 @@ context.modules = [
             self._pactl_module_id = None
 
         self._active_backend = "none"
+
+    def stop(self) -> None:
+        """Tear down mic monitor, KTV AEC, and Master Output Limiter cleanly."""
+        self._stop_mic()
+        self._stop_ktv_aec()
+        self._stop_master_limiter()
