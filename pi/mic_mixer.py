@@ -54,9 +54,15 @@ SWH_LIMITER_CANDIDATES = [
     "/usr/lib/x86_64-linux-gnu/ladspa/fast_lookahead_limiter_1913.so",
 ]
 
+SWH_BODE_SHIFTER_CANDIDATES = [
+    "/usr/lib/ladspa/bode_shifter_1431.so",
+    "/usr/lib/aarch64-linux-gnu/ladspa/bode_shifter_1431.so",
+    "/usr/lib/x86_64-linux-gnu/ladspa/bode_shifter_1431.so",
+]
 
-def _find_swh_limiter() -> Optional[str]:
-    for path in SWH_LIMITER_CANDIDATES:
+
+def _find_ladspa_plugin(candidates: list[str]) -> Optional[str]:
+    for path in candidates:
         if os.path.exists(path):
             return path
     return None
@@ -149,16 +155,18 @@ class LinuxMicMixer:
         self._has_pw_loopback = shutil.which("pw-loopback") is not None
         self._has_pactl = shutil.which("pactl") is not None
         self._has_sox = shutil.which("sox") is not None
-        self._swh_limiter_so = _find_swh_limiter()
+        self._swh_limiter_so = _find_ladspa_plugin(SWH_LIMITER_CANDIDATES)
+        self._swh_bode_so = _find_ladspa_plugin(SWH_BODE_SHIFTER_CANDIDATES)
 
         if self.preferred_mode == "external":
             logger.info("麥克風模式：external（外接硬體混音器模式，Pi 4 不啟用軟體麥克風迴路）")
         else:
             logger.info(
-                "麥克風模式：%s（PipeWire=%s, Limiter=%s, SoX=%s）",
+                "麥克風模式：%s（PipeWire=%s, Limiter=%s, FreqShift=%s, SoX=%s）",
                 self.preferred_mode,
                 self._has_pipewire,
                 bool(self._swh_limiter_so),
+                bool(self._swh_bode_so),
                 self._has_sox,
             )
 
@@ -559,9 +567,25 @@ context.modules = [
                     }"""
         ]
         links = []
-        last_node = "hpf"
+        last_out_port = "hpf:Out"
 
         if self._anti_howl:
+            # Zero-latency +4 Hz SSB Frequency Shifter (breaks acoustic feedback phase lock)
+            if self._swh_bode_so:
+                nodes.append(
+                    f"""                    {{
+                        type   = ladspa
+                        name   = freq_shift
+                        plugin = "{self._swh_bode_so}"
+                        label  = bodeShifter
+                        control = {{ "Frequency shift" = 4.0 }}
+                    }}"""
+                )
+                links.append(
+                    f'                    {{ output = "{last_out_port}" input = "freq_shift:Input" }}'
+                )
+                last_out_port = "freq_shift:Up out"
+
             nodes.append(
                 """                    {
                         type   = builtin
@@ -570,8 +594,10 @@ context.modules = [
                         control = { "Freq" = 7500.0 "Q" = 0.707 }
                     }"""
             )
-            links.append(f'                    {{ output = "{last_node}:Out" input = "lpf:In" }}')
-            last_node = "lpf"
+            links.append(
+                f'                    {{ output = "{last_out_port}" input = "lpf:In" }}'
+            )
+            last_out_port = "lpf:Out"
 
         if use_reverb:
             ir_path = _generate_ktv_ir_wav(REVERB_IR_PATH)
@@ -597,10 +623,16 @@ context.modules = [
                         control = { "Gain 1" = 1.0 "Gain 2" = 1.0 }
                     }"""
             )
-            links.append(f'                    {{ output = "{last_node}:Out" input = "rev_conv:In" }}')
-            links.append(f'                    {{ output = "{last_node}:Out" input = "dry_wet_mix:In 1" }}')
-            links.append('                    { output = "rev_conv:Out" input = "dry_wet_mix:In 2" }')
-            last_node = "dry_wet_mix"
+            links.append(
+                f'                    {{ output = "{last_out_port}" input = "rev_conv:In" }}'
+            )
+            links.append(
+                f'                    {{ output = "{last_out_port}" input = "dry_wet_mix:In 1" }}'
+            )
+            links.append(
+                '                    { output = "rev_conv:Out" input = "dry_wet_mix:In 2" }'
+            )
+            last_out_port = "dry_wet_mix:Out"
 
         if use_local_limiter:
             nodes.append(
@@ -616,12 +648,16 @@ context.modules = [
                         }}
                     }}"""
             )
-            links.append(f'                    {{ output = "{last_node}:Out" input = "limiter:Input 1" }}')
-            links.append(f'                    {{ output = "{last_node}:Out" input = "limiter:Input 2" }}')
+            links.append(
+                f'                    {{ output = "{last_out_port}" input = "limiter:Input 1" }}'
+            )
+            links.append(
+                f'                    {{ output = "{last_out_port}" input = "limiter:Input 2" }}'
+            )
             output_ports = '[ "limiter:Output 1" "limiter:Output 2" ]'
             playback_channels = 2
         else:
-            output_ports = f'[ "{last_node}:Out" ]'
+            output_ports = f'[ "{last_out_port}" ]'
             playback_channels = 1
 
         # Capture from AEC clean mic if KTV AEC is running, else raw mic

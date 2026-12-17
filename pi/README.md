@@ -49,7 +49,7 @@ chmod +x pi/install_pi.sh pi/start_pi_ktv.sh
 2. **手機點歌台即時劇院保護與低延遲控制（`🎙️ 調音與氣氛` 分頁）**：
    - **🛡️ 總輸出限幅保護（開關＋`-12 dB ~ 0 dB` 上限滑桿）**：建立 PipeWire 虛擬總輸出 Limiter（`home_ktv_master_limiter`），同時對 **伴奏＋麥克風人聲** 進行限幅，避免拍麥、爆音或嘯叫傷到 Onkyo 劇院高音單體。
    - **🎧 KTV 伴奏消回音（開關）**：啟用 PipeWire KTV 專用輕量 AEC（關閉 AGC／降噪／語音偵測避免吃掉歌聲），**僅將 `mpv` 伴奏送入 AEC Reference**，麥克風人聲不進入 Reference，可直接在手機上即時開關 A/B 比較延遲與音質。
-   - **🔇 防喇叭嘯叫高頻抑制（開關）**：即時啟用 7.5 kHz 低通濾波抑制高頻回授。
+   - **🔇 防喇叭嘯叫（+4Hz 微移頻＋高頻抑制）**：開啟後自動串接零延遲 SSB `+4 Hz` 微移頻（`swh-plugins` `bodeShifter`）與 7.5 kHz 低通濾波，有效破壞聲學正回饋嘯叫。
 
 3. **家庭劇院（Onkyo AV 擴大機＋投影機）低延遲建議設定**：
    - 將 Onkyo 對應的 HDMI 輸入 **A/V Sync / Lip-Sync 設為 `0 ms`（關閉）**，音效模式切 **Direct / Stereo**，並建議在 Onkyo 選單設定 `Setup → Volume → Maximum Volume` 作為硬體第二層保護。
