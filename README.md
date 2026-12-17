@@ -20,15 +20,20 @@
 
 ---
 
-## 📂 雙平台目錄架構區分
+## 📂 三平台目錄架構區分
 
-本專案將 **macOS (MacBook / Mac mini) 原版** 與 **Windows PC 專用版** 分開維護，互不干擾並共用 `.venv/`、`bin/` 與 `cache/` 快取：
+本專案將 **macOS 原版**、**Windows 專用版** 與 **Raspberry Pi 4 無瀏覽器原生版** 分開維護，互不干擾並共用 `.venv/`、`bin/` 與 `cache/` 快取：
 
 - **🍎 MacBook / macOS (& Linux) 原版**（由 `./start_ktv.sh` 啟動）：
   - `server.py`、`static/tv.html`、`static/controller.html`（針對 macOS CoreAudio 原生低延遲設計）。
 - **🪟 Windows 10 / 11 專用版**（由 `start_ktv.bat` 啟動）：
   - `windows/server.py`、`windows/static/tv.html`、`windows/static/controller.html`（支援全螢幕快捷鍵、WASAPI 優化、VoiceMeeter Banana 背景低延遲橋接與本機驅動安裝／移除管理）。
   - `windows/manage_voicemeeter.bat`（Server 本機選單式安裝／移除 VoiceMeeter 低延遲引擎工具）。
+- **🍓 Raspberry Pi 4 無瀏覽器原生版 (`mpv` + PipeWire)**（由 `./pi/start_pi_ktv.sh` 啟動）：
+  - `pi/pi_player.py`（原生 `mpv` JSON IPC 電視播放端，**完全不需 Chromium**，無桌面環境亦可用 DRM/KMS 硬體解碼全螢幕輸出 HDMI）。
+  - `pi/mic_mixer.py`（PipeWire 原生低延遲 `filter-chain` 混音、總輸出 Limiter、KTV 伴奏參考 AEC、柔和噪聲門、客廳共振陷波濾波與 `+4 Hz` SSB 微移頻防嘯叫）。
+  - `pi/install_pi.sh`、`pi/start_pi_ktv.sh`、`pi/requirements-pi.txt`（精簡安裝與一鍵啟動，預設跳過 PyTorch/Demucs 節省資源）。
+  - `pi/test_anti_howl_sim.py`、`pi/test_pi_loopback.py`（純數位聲學防嘯叫模擬與 Pi 4 實機環路測試套件，詳見 [TEST.md](TEST.md)）。
 
 ---
 
@@ -58,16 +63,35 @@ chmod +x install_demucs.sh start_ktv.sh
 4. 雙擊 **`start_ktv.bat`** 即可啟動 Windows 專用版伺服器（`windows/server.py` + `windows/static/`）！
 5. **（選用）超低延遲麥克風引擎**：可在 Server 本機雙擊 **`windows\manage_voicemeeter.bat`** 或於本機 `http://127.0.0.1:8000/tv` 左下角 `調音 ⚙️` 內決定安裝／啟用／移除 **VoiceMeeter Banana**。
 
-### 🍓 Raspberry Pi 4 / 5 (Raspberry Pi OS 64-bit)
+### 🍓 Raspberry Pi 4 / 5 無瀏覽器原生版（免 Chromium，適用家庭劇院 Onkyo AVR + 投影機）
 
-1. 建議使用 **32GB 或 64GB (A2 等級)** MicroSD 卡，並安裝 **Raspberry Pi OS (64-bit)**。
-2. 打開終端機執行（腳本會自動安裝 Linux ARM64 版的 `yt-dlp`、`deno`、`ffmpeg` 與 Python 環境）：
-   ```bash
-   git clone https://github.com/ckc1222/home-ktv.git
-   cd home-ktv
-   chmod +x install_demucs.sh start_ktv.sh
-   ./start_ktv.sh
-   ```
+針對 Raspberry Pi 4 的效能特性，本專案提供**完全不開 Chromium 瀏覽器**的原生 `mpv` + PipeWire 方案（支援 Raspberry Pi OS 64-bit / Lite）：
+
+```bash
+git clone https://github.com/ckc1222/home-ktv.git
+cd home-ktv
+chmod +x pi/install_pi.sh pi/start_pi_ktv.sh
+./pi/install_pi.sh        # 精簡安裝（含 mpv、librubberband2、swh-plugins、中文字型；如需 AI 去人聲可加 --with-demucs）
+./pi/start_pi_ktv.sh      # 一鍵啟動 Server + 原生 mpv 全螢幕 HDMI 播放端
+```
+
+#### 🎛️ 兩種麥克風架構自由切換（啟動參數或手機點歌台即時切換）
+- **路線 A — Pi 4 軟體混音（預設，`--mic-mode pipewire`）**：USB 麥克風直接插 Pi 4，走 PipeWire 原生低延遲 `filter-chain`（預估總延遲約 **20–40 ms**），支援手機即時調整全套 KTV 防嘯叫 DSP：
+  ```
+  HPF (100Hz) → 柔和噪聲門 Gate (0ms) → 客廳共振陷波 bq_notch #1~#3 (0ms)
+    → SSB 微移頻 (+4Hz, 0ms) → LPF (7.5kHz) → Hall Reverb → 總輸出 Limiter (-3dB) → Onkyo AVR
+  ```
+- **路線 B — 外接硬體混音器（`--mic-mode external`）**：麥克風與伴奏先進外部硬體 KTV 前級／混音器再進 Onkyo，Pi 4 完全停用軟體麥克風迴路（延遲 **< 2 ms**，仍可保留總輸出 Limiter 保護喇叭）。
+
+#### 🏠 家庭劇院（Onkyo AV 擴大機＋投影機）低延遲與保護設定重點
+1. **關閉 Onkyo HDMI `A/V Sync` / `Auto Lip-Sync`（設為 `0 ms`）**：避免擴大機為配合投影機輸入延遲而把麥克風人聲拖慢 50–80 ms。
+2. **Onkyo 音效模式切 `Stereo` 或 `Direct`**：關閉後環繞／天空聲道虛擬環繞，避免沙發後方喇叭近距離對麥克風灌音造成嘯叫。
+3. **兩層音量上限保護**：Onkyo 硬體端設定 `Setup → Volume → Maximum Volume`，搭配 Pi 4 軟體端 **總輸出 Limiter（`-12 ~ 0 dB`）** 防止拍麥、爆音燒傷劇院高音單體。
+4. **投影機開啟遊戲模式（Game Mode）**：降低歌詞畫面輸入延遲。
+5. **KTV 專用伴奏參考消回音（AEC）**：可於手機端開關；僅將 `mpv` 伴奏送入 PipeWire AEC Reference（關閉 AGC／降噪／語音偵測且麥克風人聲不進入 Reference），專消伴奏漏音而不吃歌聲。
+
+#### 🧪 測試與驗證
+完整的純數位防嘯叫模擬、3.5mm 外接環路延遲量測、Limiter 驗證與客廳共振峰掃描步驟，請參閱 **[TEST.md](TEST.md)**（也可直接於手機點歌台「`🎙️ 調音與氣氛`」分頁一鍵執行）。
 
 ---
 
