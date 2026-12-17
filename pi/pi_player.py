@@ -587,6 +587,142 @@ class HomeKTVPiPlayer:
         elif cmd == "next_song":
             # State update will immediately load the next song or idle screen
             pass
+        elif cmd == "run_pi_test":
+            test_type = str(msg.get("test_type", "latency"))
+            limiter_db = int(msg.get("limiter_db", -6))
+            asyncio.create_task(self._run_remote_pi_test(test_type, limiter_db))
+
+    async def _run_remote_pi_test(self, test_type: str, limiter_db: int) -> None:
+        """Run loopback latency or limiter self-test triggered from phone UI."""
+        await self._show_toast(
+            f"🧪 正在執行 Pi 4 {'環路延遲' if test_type == 'latency' else 'Limiter 限幅'}檢測..."
+        )
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(
+            None, self._execute_pi_test_sync, test_type, limiter_db
+        )
+        await self._send_ws({"action": "pi_test_result", **result})
+        await self._show_toast(result.get("summary", "🧪 檢測完成"))
+
+    def _execute_pi_test_sync(self, test_type: str, limiter_db: int) -> Dict[str, Any]:
+        import math
+        from test_pi_loopback import (
+            LIMITER_WAV,
+            PROBE_WAV,
+            RECORD_WAV,
+            SAMPLE_RATE,
+            estimate_latency_ms,
+            generate_chirp_probe,
+            read_mono_wav,
+            record_and_play,
+            write_mono_wav,
+        )
+        from mic_mixer import MASTER_LIMITER_SINK
+
+        try:
+            if test_type == "latency":
+                full, chirp, start_idx = generate_chirp_probe()
+                write_mono_wav(PROBE_WAV, full)
+                ok = record_and_play(
+                    PROBE_WAV,
+                    RECORD_WAV,
+                    duration_s=1.4,
+                    target_sink=self.mic.mpv_target_sink,
+                    capture_source=self.mic.capture_device,
+                )
+                if not ok:
+                    return {
+                        "test_type": "latency",
+                        "ok": False,
+                        "summary": "❌ 無法執行錄播（請確認在 Pi 4 PipeWire/ALSA 環境執行）",
+                        "detail": "",
+                    }
+                rec, fs = read_mono_wav(RECORD_WAV)
+                lat_ms, peak_db, corr = estimate_latency_ms(rec, chirp, start_idx, fs)
+                if peak_db < -45.0 or corr < 0.25:
+                    return {
+                        "test_type": "latency",
+                        "ok": False,
+                        "summary": f"⚠️ 未偵測到環路訊號（峰值 {peak_db:+.1f} dBFS）",
+                        "detail": "請確認 3.5mm 環路線已接妥，並將輸出音量調至 20%~30% 後重試。",
+                    }
+                grade = "✅ 極佳" if lat_ms <= 25 else ("🟢 良好" if lat_ms <= 45 else "🟡 偏高")
+                return {
+                    "test_type": "latency",
+                    "ok": True,
+                    "summary": f"⏱️ 實測環路延遲：{lat_ms:.1f} ms（{grade}）",
+                    "detail": f"錄音峰值 {peak_db:+.1f} dBFS｜信心度 {corr:.2f}",
+                }
+
+            elif test_type == "limiter":
+                samples = [
+                    (0.25 if (i / SAMPLE_RATE) < 0.45 else 0.98)
+                    * math.sin(2.0 * math.pi * 1000.0 * (i / SAMPLE_RATE))
+                    for i in range(int(SAMPLE_RATE * 1.2))
+                ]
+                write_mono_wav(LIMITER_WAV, samples)
+                ok1 = record_and_play(
+                    LIMITER_WAV,
+                    RECORD_WAV,
+                    duration_s=1.2,
+                    target_sink=self.mic.playback_device,
+                    capture_source=self.mic.capture_device,
+                )
+                if not ok1:
+                    return {
+                        "test_type": "limiter",
+                        "ok": False,
+                        "summary": "❌ Limiter 測試失敗（找不到錄播工具）",
+                        "detail": "",
+                    }
+                rec_off, _ = read_mono_wav(RECORD_WAV)
+                peak_off = 20.0 * math.log10(max((abs(s) for s in rec_off), default=1e-9))
+
+                # Ensure limiter sink is active at requested dB
+                self.mic.update(
+                    enabled=bool(self.room_state.get("mic_enabled", False)),
+                    volume=int(self.room_state.get("mic_volume", 100)),
+                    reverb=int(self.room_state.get("reverb_level", 0)),
+                    anti_howl=bool(self.room_state.get("anti_howl", False)),
+                    master_limiter_enabled=True,
+                    master_limiter_db=limiter_db,
+                    ktv_aec_enabled=bool(self.room_state.get("ktv_aec_enabled", False)),
+                    mode=self.room_state.get("mic_mode"),
+                    freq_shift_hz=float(self.room_state.get("freq_shift_hz", 4.0)),
+                )
+                time.sleep(0.4)
+                ok2 = record_and_play(
+                    LIMITER_WAV,
+                    RECORD_WAV,
+                    duration_s=1.2,
+                    target_sink=MASTER_LIMITER_SINK,
+                    capture_source=self.mic.capture_device,
+                )
+                if not ok2:
+                    return {
+                        "test_type": "limiter",
+                        "ok": False,
+                        "summary": "❌ 透過 Limiter Sink 測試失敗",
+                        "detail": "",
+                    }
+                rec_on, _ = read_mono_wav(RECORD_WAV)
+                peak_on = 20.0 * math.log10(max((abs(s) for s in rec_on), default=1e-9))
+                delta = peak_on - peak_off
+                ok_flag = delta <= -1.5
+                return {
+                    "test_type": "limiter",
+                    "ok": ok_flag,
+                    "summary": f"🛡️ Limiter ({limiter_db} dB) 壓制量：{delta:+.1f} dB（{'✅ 生效' if ok_flag else '⚠️ 不明顯'}）",
+                    "detail": f"OFF 峰值 {peak_off:+.1f} dBFS → ON 峰值 {peak_on:+.1f} dBFS",
+                }
+        except Exception as exc:
+            return {
+                "test_type": test_type,
+                "ok": False,
+                "summary": f"❌ 測試過程發生錯誤：{exc}",
+                "detail": "",
+            }
+        return {"test_type": test_type, "ok": False, "summary": "未知測試類型", "detail": ""}
 
     async def _apply_room_state(self, state: Dict[str, Any]) -> None:
         self.room_state = state
@@ -604,6 +740,8 @@ class HomeKTVPiPlayer:
             master_limiter_enabled=bool(state.get("master_limiter_enabled", True)),
             master_limiter_db=int(state.get("master_limiter_db", -3)),
             ktv_aec_enabled=bool(state.get("ktv_aec_enabled", False)),
+            mode=state.get("mic_mode"),
+            freq_shift_hz=float(state.get("freq_shift_hz", 4.0)),
         )
 
         # 3. Song & Vocal / Pitch handling

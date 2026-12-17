@@ -139,6 +139,7 @@ class LinuxMicMixer:
         self._volume = 100
         self._reverb = 0
         self._anti_howl = False
+        self._freq_shift_hz = 4.0
         self._master_limiter_enabled = False
         self._master_limiter_db = -3
         self._ktv_aec_enabled = False
@@ -188,11 +189,23 @@ class LinuxMicMixer:
         master_limiter_enabled: bool = True,
         master_limiter_db: int = -3,
         ktv_aec_enabled: bool = False,
+        mode: Optional[str] = None,
+        freq_shift_hz: float = 4.0,
     ) -> bool:
         """Apply new audio/mic state. Returns True if mpv's target sink changed."""
+        mode_changed = False
+        if mode in self.VALID_MODES and mode != self.preferred_mode:
+            logger.info("切換麥克風模式: %s -> %s", self.preferred_mode, mode)
+            self._stop_mic()
+            self._stop_ktv_aec()
+            self.preferred_mode = mode
+            self._enabled = False
+            mode_changed = True
+
         volume = max(0, min(200, int(volume)))
         reverb = max(0, min(100, int(reverb)))
         anti_howl = bool(anti_howl)
+        freq_shift_hz = round(max(0.0, min(8.0, float(freq_shift_hz))), 1)
         master_limiter_enabled = bool(master_limiter_enabled)
         master_limiter_db = max(-12, min(0, int(master_limiter_db)))
         ktv_aec_enabled = bool(ktv_aec_enabled) and self.preferred_mode == "pipewire"
@@ -234,10 +247,14 @@ class LinuxMicMixer:
                 self._volume = volume
                 self._reverb = reverb
                 self._anti_howl = anti_howl
+                self._freq_shift_hz = freq_shift_hz
             else:
+                shift_changed = anti_howl and abs(self._freq_shift_hz - freq_shift_hz) >= 0.4
                 need_mic_restart = (
                     not self._enabled
+                    or mode_changed
                     or self._anti_howl != anti_howl
+                    or shift_changed
                     or (self._reverb > 0) != (reverb > 0)
                     or (reverb > 0 and abs(self._reverb - reverb) >= 12)
                     or (self._active_backend == "sox" and abs(self._volume - volume) >= 10)
@@ -248,10 +265,10 @@ class LinuxMicMixer:
                 self._volume = volume
                 self._reverb = reverb
                 self._anti_howl = anti_howl
+                self._freq_shift_hz = freq_shift_hz
 
                 if need_mic_restart:
                     self._stop_mic()
-                    # Brief pause if virtual PipeWire nodes were just spawned
                     if limiter_changed or aec_changed:
                         time.sleep(0.15)
                     self._start_mic()
@@ -570,15 +587,15 @@ context.modules = [
         last_out_port = "hpf:Out"
 
         if self._anti_howl:
-            # Zero-latency +4 Hz SSB Frequency Shifter (breaks acoustic feedback phase lock)
-            if self._swh_bode_so:
+            # Zero-latency SSB Frequency Shifter (breaks acoustic feedback phase lock)
+            if self._swh_bode_so and self._freq_shift_hz > 0.0:
                 nodes.append(
                     f"""                    {{
                         type   = ladspa
                         name   = freq_shift
                         plugin = "{self._swh_bode_so}"
                         label  = bodeShifter
-                        control = {{ "Frequency shift" = 4.0 }}
+                        control = {{ "Frequency shift" = {self._freq_shift_hz:.1f} }}
                     }}"""
                 )
                 links.append(

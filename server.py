@@ -123,6 +123,8 @@ class KTVRoomState:
         self.mic_volume: int = 100     # 麥克風人聲音量 (0 ~ 200)
         self.reverb_level: int = 0     # KTV 迴音強度 (0 ~ 100)
         self.anti_howl: bool = False   # 防喇叭嘯叫模式
+        self.mic_mode: str = "pipewire"           # pipewire (Pi軟體) | external (外接混音器)
+        self.freq_shift_hz: float = 4.0           # 防嘯叫微移頻量 (0.0 ~ 8.0 Hz)
         self.master_limiter_enabled: bool = True  # 系統總輸出限幅保護（保護劇院喇叭）
         self.master_limiter_db: int = -3          # 總輸出限幅上限 (-12 ~ 0 dB)
         self.ktv_aec_enabled: bool = False        # KTV 伴奏參考消回音（僅抵消伴奏漏音）
@@ -159,6 +161,8 @@ class KTVRoomState:
             "mic_volume": self.mic_volume,
             "reverb_level": self.reverb_level,
             "anti_howl": self.anti_howl,
+            "mic_mode": self.mic_mode,
+            "freq_shift_hz": self.freq_shift_hz,
             "master_limiter_enabled": self.master_limiter_enabled,
             "master_limiter_db": self.master_limiter_db,
             "ktv_aec_enabled": self.ktv_aec_enabled,
@@ -701,6 +705,12 @@ async def websocket_endpoint(ws: WebSocket):
                     room.volume = max(0, min(100, int(msg["volume"])))
                 if "anti_howl" in msg:
                     room.anti_howl = bool(msg["anti_howl"])
+                if "mic_mode" in msg and msg["mic_mode"] in ("pipewire", "external", "sox"):
+                    room.mic_mode = str(msg["mic_mode"])
+                if "freq_shift_hz" in msg:
+                    room.freq_shift_hz = round(
+                        max(0.0, min(8.0, float(msg["freq_shift_hz"]))), 1
+                    )
                 if "master_limiter_enabled" in msg:
                     room.master_limiter_enabled = bool(msg["master_limiter_enabled"])
                 if "master_limiter_db" in msg:
@@ -758,6 +768,29 @@ async def websocket_endpoint(ws: WebSocket):
                             "sender": msg.get("sender", "包廂好友"),
                         }
                     )
+
+            elif action == "run_pi_test":
+                test_type = str(msg.get("test_type", "latency"))
+                if test_type in ("latency", "limiter"):
+                    await broadcast(
+                        {
+                            "type": "command",
+                            "command": "run_pi_test",
+                            "test_type": test_type,
+                            "limiter_db": room.master_limiter_db,
+                        }
+                    )
+
+            elif action == "pi_test_result":
+                await broadcast(
+                    {
+                        "type": "pi_test_result",
+                        "test_type": msg.get("test_type", ""),
+                        "ok": bool(msg.get("ok", False)),
+                        "summary": str(msg.get("summary", "")),
+                        "detail": str(msg.get("detail", "")),
+                    }
+                )
 
     except WebSocketDisconnect:
         if ws in connected_clients:

@@ -445,6 +445,14 @@
 
         <hr style="border:none; border-top:1px solid rgba(255,255,255,0.12); margin:4px 0;" />
 
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <span style="color:var(--muted); font-size:0.85rem;">🎛️ 麥克風架構 (Pi 4)</span>
+          <div class="pitch-controls">
+            <button class="pitch-btn" id="micModePwBtn" onclick="setMicMode('pipewire')">🍓 Pi 4 軟體混音</button>
+            <button class="pitch-btn" id="micModeExtBtn" onclick="setMicMode('external')">🎛️ 外接混音器</button>
+          </div>
+        </div>
+
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
             <input type="checkbox" id="ctrlMasterLimiter" checked onchange="sendRemoteMicUpdate('🛡️ 已更新總輸出限幅保護')" />
@@ -467,11 +475,39 @@
 
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" id="ctrlAntiHowl" onchange="sendRemoteMicUpdate('🛡️ 已切換防嘯叫（+4Hz 微移頻＋高頻抑制）')" />
-            <span>🔇 防喇叭嘯叫（+4Hz 微移頻＋高頻抑制）</span>
+            <input type="checkbox" id="ctrlAntiHowl" onchange="sendRemoteMicUpdate('🛡️ 已切換防嘯叫（微移頻＋高頻抑制）')" />
+            <span>🔇 防喇叭嘯叫（微移頻＋高頻抑制）</span>
           </label>
         </div>
+
+        <div style="display:flex; align-items:center; gap:10px;" id="ctrlFreqShiftRow">
+          <span style="width:95px; color:var(--muted);">〰️ 微移頻量</span>
+          <input type="range" id="ctrlFreqShift" min="0" max="8" step="0.5" value="4" style="flex:1; accent-color:#a855f7;" onchange="sendRemoteMicUpdate()" />
+          <span id="ctrlFreqShiftVal" style="width:52px; text-align:right;">+4.0 Hz</span>
+        </div>
       </div>
+    </div>
+
+    <div class="party-box" style="margin-bottom:14px; border-color:rgba(0,229,255,0.35);">
+      <h3 style="margin-bottom:6px;">🧪 Pi 4 外接環路實機檢測</h3>
+      <p style="color:var(--muted); font-size:0.8rem; margin-bottom:10px;">
+        免開 Onkyo 擴大機！接上 3.5mm 環路線（USB 耳機輸出 → 麥克風輸入，輸出音量先設 15%~25%）即可一鍵量測真實延遲與限幅保護。
+      </p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        <button class="btn-add" style="flex:1; background:rgba(0,229,255,0.2); border:1px solid #00e5ff;" onclick="runPiTest('latency')">⏱️ 測環路延遲 (ms)</button>
+        <button class="btn-add" style="flex:1; background:rgba(245,158,11,0.2); border:1px solid #f59e0b;" onclick="runPiTest('limiter')">🛡️ 測 Limiter 保護 (dB)</button>
+      </div>
+      <div id="piTestResultBox" style="background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:10px 12px; font-size:0.84rem; color:var(--muted); min-height:42px;">
+        尚未執行檢測 — 按上方按鈕開始量測。
+      </div>
+      <details style="margin-top:10px; font-size:0.78rem; color:var(--muted); line-height:1.6;">
+        <summary style="cursor:pointer; color:#00e5ff; font-weight:700;">📖 查看詳細測試步驟與安全須知</summary>
+        <div style="margin-top:6px; padding-left:6px;">
+          1. <strong>3.5mm 線環路（測延遲與 Limiter 最準）</strong>：將 3.5mm 公對公線從 USB 音效卡耳機孔接回麥克風孔，<strong>輸出音量先調至 15%~25%</strong> 避免過載。<br/>
+          2. <strong>桌上小耳機環路（測真實空氣防嘯叫）</strong>：小耳機靠近麥克風 15~25cm，先關防嘯叫慢慢拉高音量找到快起嘯的點，再勾選上方「防喇叭嘯叫」確認嘯叫消失。<br/>
+          3. <strong>Onkyo 擴大機建議</strong>：實戰接劇院時，請關閉 HDMI 的 A/V Sync (設 0ms)、切 Stereo/Direct，並在 Onkyo 鎖定 Maximum Volume。
+        </div>
+      </details>
     </div>
 
     <div class="party-box">
@@ -508,6 +544,12 @@
           renderState();
         } else if (data.type === 'toast') {
           showToast(data.text);
+        } else if (data.type === 'pi_test_result') {
+          const box = document.getElementById('piTestResultBox');
+          if (box) {
+            box.style.color = data.ok ? '#a7f3d0' : '#fde68a';
+            box.innerHTML = `<strong>${data.summary}</strong>${data.detail ? '<br/><span style="color:var(--muted);">' + data.detail + '</span>' : ''}`;
+          }
         }
       };
       ws.onclose = () => setTimeout(connectWS, 1500);
@@ -585,6 +627,13 @@
           document.getElementById('ctrlLimiterDbRow').style.opacity = limChk.checked ? '1' : '0.45';
           document.getElementById('ctrlKtvAec').checked = !!roomState.ktv_aec_enabled;
           document.getElementById('ctrlAntiHowl').checked = !!roomState.anti_howl;
+          const fShift = roomState.freq_shift_hz ?? 4.0;
+          document.getElementById('ctrlFreqShift').value = fShift;
+          document.getElementById('ctrlFreqShiftVal').textContent = `+${Number(fShift).toFixed(1)} Hz`;
+          document.getElementById('ctrlFreqShiftRow').style.opacity = roomState.anti_howl ? '1' : '0.45';
+          const mMode = roomState.mic_mode || 'pipewire';
+          document.getElementById('micModePwBtn').style.background = mMode === 'pipewire' ? 'rgba(255,46,147,0.45)' : '';
+          document.getElementById('micModeExtBtn').style.background = mMode === 'external' ? 'rgba(0,229,255,0.35)' : '';
         }
       }
 
@@ -607,11 +656,14 @@
       const limDb = parseInt(document.getElementById('ctrlLimiterDb').value, 10);
       const ktvAec = document.getElementById('ctrlKtvAec').checked;
       const antiHowl = document.getElementById('ctrlAntiHowl').checked;
+      const freqShift = parseFloat(document.getElementById('ctrlFreqShift').value);
       document.getElementById('ctrlMicVolVal').textContent = `${micVol}%`;
       document.getElementById('ctrlReverbVal').textContent = `${rev}%`;
       document.getElementById('ctrlMusicVolVal').textContent = `${musVol}%`;
       document.getElementById('ctrlLimiterDbVal').textContent = `${limDb} dB`;
       document.getElementById('ctrlLimiterDbRow').style.opacity = limEnabled ? '1' : '0.45';
+      document.getElementById('ctrlFreqShiftVal').textContent = `+${freqShift.toFixed(1)} Hz`;
+      document.getElementById('ctrlFreqShiftRow').style.opacity = antiHowl ? '1' : '0.45';
       const payload = {
         action: 'update_mic',
         mic_volume: micVol,
@@ -620,12 +672,32 @@
         master_limiter_enabled: limEnabled,
         master_limiter_db: limDb,
         ktv_aec_enabled: ktvAec,
-        anti_howl: antiHowl
+        anti_howl: antiHowl,
+        freq_shift_hz: freqShift
       };
       if (typeof toastMsg === 'string' && toastMsg) {
         payload.toast = toastMsg;
       }
       sendAction(payload);
+    }
+
+    function setMicMode(mode) {
+      sendAction({
+        action: 'update_mic',
+        mic_mode: mode,
+        toast: mode === 'external' ? '🎛️ 已切換為外接硬體混音器模式' : '🍓 已切換為 Pi 4 軟體混音模式'
+      });
+    }
+
+    function runPiTest(testType) {
+      const box = document.getElementById('piTestResultBox');
+      if (box) {
+        box.style.color = '#00e5ff';
+        box.textContent = testType === 'latency'
+          ? '⏳ 正在發送脈衝測試音並量測環路延遲（約 2 秒）...'
+          : '⏳ 正在進行 Limiter OFF / ON 峰值對照測試（約 3 秒）...';
+      }
+      sendAction({ action: 'run_pi_test', test_type: testType });
     }
 
     function renderQueue() {
