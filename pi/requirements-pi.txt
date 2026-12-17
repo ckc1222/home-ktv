@@ -1,0 +1,10 @@
+# Raspberry Pi 4 原生無瀏覽器版精簡相依套件（不含 PyTorch / Demucs，安裝快速）
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+httpx>=0.27.0
+yt-dlp>=2025.10.0
+imageio-ffmpeg>=0.5.1
+certifi>=2024.0.0
+websockets>=12.0
+qrcode>=7.4.2
+Pillow>=10.0.0
