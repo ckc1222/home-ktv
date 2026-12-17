@@ -485,17 +485,42 @@
           <input type="range" id="ctrlFreqShift" min="0" max="8" step="0.5" value="4" style="flex:1; accent-color:#a855f7;" onchange="sendRemoteMicUpdate()" />
           <span id="ctrlFreqShiftVal" style="width:52px; text-align:right;">+4.0 Hz</span>
         </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="ctrlNoiseGate" onchange="sendRemoteMicUpdate('🚪 已切換柔和噪聲門')" />
+            <span>🚪 柔和噪聲門（沒唱自動降噪防嘯叫）</span>
+          </label>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:10px;" id="ctrlGateThreshRow">
+          <span style="width:95px; color:var(--muted);">🎚️ 噪聲門檻</span>
+          <input type="range" id="ctrlGateThresh" min="-60" max="-20" step="1" value="-42" style="flex:1; accent-color:#38bdf8;" onchange="sendRemoteMicUpdate()" />
+          <span id="ctrlGateThreshVal" style="width:52px; text-align:right;">-42 dB</span>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="ctrlNotch" onchange="sendRemoteMicUpdate('🎯 已切換客廳共振陷波濾波')" />
+            <span>🎯 客廳共振陷波濾波</span>
+          </label>
+          <button class="pitch-btn" style="font-size:0.75rem; padding:3px 10px;" onclick="clearRoomNotches()">🗑️ 清除</button>
+        </div>
+        <div id="ctrlNotchFreqsDisplay" style="font-size:0.78rem; color:var(--muted); margin-top:-6px;">
+          尚未掃描客廳共振點（可按下方「🎯 掃描客廳共振點」）
+        </div>
       </div>
     </div>
 
     <div class="party-box" style="margin-bottom:14px; border-color:rgba(0,229,255,0.35);">
       <h3 style="margin-bottom:6px;">🧪 Pi 4 外接環路實機檢測</h3>
       <p style="color:var(--muted); font-size:0.8rem; margin-bottom:10px;">
-        免開 Onkyo 擴大機！接上 3.5mm 環路線（USB 耳機輸出 → 麥克風輸入，輸出音量先設 15%~25%）即可一鍵量測真實延遲與限幅保護。
+        免開 Onkyo 擴大機！接上 3.5mm 環路線（USB 耳機輸出 → 麥克風輸入，輸出音量先設 15%~25%）即可一鍵量測真實延遲與限幅保護；或在客廳常唱位置掃描共振峰。
       </p>
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-        <button class="btn-add" style="flex:1; background:rgba(0,229,255,0.2); border:1px solid #00e5ff;" onclick="runPiTest('latency')">⏱️ 測環路延遲 (ms)</button>
-        <button class="btn-add" style="flex:1; background:rgba(245,158,11,0.2); border:1px solid #f59e0b;" onclick="runPiTest('limiter')">🛡️ 測 Limiter 保護 (dB)</button>
+        <button class="btn-add" style="flex:1; min-width:120px; background:rgba(0,229,255,0.2); border:1px solid #00e5ff;" onclick="runPiTest('latency')">⏱️ 測環路延遲</button>
+        <button class="btn-add" style="flex:1; min-width:120px; background:rgba(245,158,11,0.2); border:1px solid #f59e0b;" onclick="runPiTest('limiter')">🛡️ 測 Limiter</button>
+        <button class="btn-add" style="flex:1; min-width:140px; background:rgba(168,85,247,0.22); border:1px solid #a855f7;" onclick="runPiTest('scan_room')">🎯 掃描客廳共振點</button>
       </div>
       <div id="piTestResultBox" style="background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:10px 12px; font-size:0.84rem; color:var(--muted); min-height:42px;">
         尚未執行檢測 — 按上方按鈕開始量測。
@@ -634,6 +659,16 @@
           const mMode = roomState.mic_mode || 'pipewire';
           document.getElementById('micModePwBtn').style.background = mMode === 'pipewire' ? 'rgba(255,46,147,0.45)' : '';
           document.getElementById('micModeExtBtn').style.background = mMode === 'external' ? 'rgba(0,229,255,0.35)' : '';
+          document.getElementById('ctrlNoiseGate').checked = !!roomState.noise_gate_enabled;
+          const gateTh = roomState.noise_gate_threshold_db ?? -42;
+          document.getElementById('ctrlGateThresh').value = gateTh;
+          document.getElementById('ctrlGateThreshVal').textContent = `${gateTh} dB`;
+          document.getElementById('ctrlGateThreshRow').style.opacity = roomState.noise_gate_enabled ? '1' : '0.45';
+          document.getElementById('ctrlNotch').checked = !!roomState.notch_enabled;
+          const nFreqs = roomState.notch_freqs || [];
+          document.getElementById('ctrlNotchFreqsDisplay').textContent = nFreqs.length > 0
+            ? `已鎖定共振頻率：${nFreqs.map(f => Math.round(f) + ' Hz').join('、')}`
+            : '尚未掃描客廳共振點（可按下方「🎯 掃描客廳共振點」）';
         }
       }
 
@@ -657,6 +692,9 @@
       const ktvAec = document.getElementById('ctrlKtvAec').checked;
       const antiHowl = document.getElementById('ctrlAntiHowl').checked;
       const freqShift = parseFloat(document.getElementById('ctrlFreqShift').value);
+      const noiseGate = document.getElementById('ctrlNoiseGate').checked;
+      const gateThresh = parseInt(document.getElementById('ctrlGateThresh').value, 10);
+      const notchEnabled = document.getElementById('ctrlNotch').checked;
       document.getElementById('ctrlMicVolVal').textContent = `${micVol}%`;
       document.getElementById('ctrlReverbVal').textContent = `${rev}%`;
       document.getElementById('ctrlMusicVolVal').textContent = `${musVol}%`;
@@ -664,6 +702,8 @@
       document.getElementById('ctrlLimiterDbRow').style.opacity = limEnabled ? '1' : '0.45';
       document.getElementById('ctrlFreqShiftVal').textContent = `+${freqShift.toFixed(1)} Hz`;
       document.getElementById('ctrlFreqShiftRow').style.opacity = antiHowl ? '1' : '0.45';
+      document.getElementById('ctrlGateThreshVal').textContent = `${gateThresh} dB`;
+      document.getElementById('ctrlGateThreshRow').style.opacity = noiseGate ? '1' : '0.45';
       const payload = {
         action: 'update_mic',
         mic_volume: micVol,
@@ -673,12 +713,24 @@
         master_limiter_db: limDb,
         ktv_aec_enabled: ktvAec,
         anti_howl: antiHowl,
-        freq_shift_hz: freqShift
+        freq_shift_hz: freqShift,
+        noise_gate_enabled: noiseGate,
+        noise_gate_threshold_db: gateThresh,
+        notch_enabled: notchEnabled
       };
       if (typeof toastMsg === 'string' && toastMsg) {
         payload.toast = toastMsg;
       }
       sendAction(payload);
+    }
+
+    function clearRoomNotches() {
+      sendAction({
+        action: 'update_mic',
+        notch_enabled: false,
+        notch_freqs: [],
+        toast: '🗑️ 已清除客廳共振陷波頻率'
+      });
     }
 
     function setMicMode(mode) {
@@ -693,9 +745,12 @@
       const box = document.getElementById('piTestResultBox');
       if (box) {
         box.style.color = '#00e5ff';
-        box.textContent = testType === 'latency'
-          ? '⏳ 正在發送脈衝測試音並量測環路延遲（約 2 秒）...'
-          : '⏳ 正在進行 Limiter OFF / ON 峰值對照測試（約 3 秒）...';
+        const msgs = {
+          latency: '⏳ 正在發送脈衝測試音並量測環路延遲（約 2 秒）...',
+          limiter: '⏳ 正在進行 Limiter OFF / ON 峰值對照測試（約 3 秒）...',
+          scan_room: '⏳ 正在播放輕柔掃頻音並分析客廳共振峰（約 2.5 秒，請保持安靜）...'
+        };
+        box.textContent = msgs[testType] || '⏳ 檢測中...';
       }
       sendAction({ action: 'run_pi_test', test_type: testType });
     }

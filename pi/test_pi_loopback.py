@@ -229,6 +229,111 @@ def estimate_latency_ms(
     return latency_ms, peak_db, best_norm_corr
 
 
+def _fft_radix2(x: List[complex]) -> List[complex]:
+    """Pure-Python iterative Cooley-Tukey radix-2 FFT (power-of-two length)."""
+    n = len(x)
+    j = 0
+    a = list(x)
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j ^= bit
+        if i < j:
+            a[i], a[j] = a[j], a[i]
+
+    length = 2
+    while length <= n:
+        ang = -2.0 * math.pi / length
+        wlen = complex(math.cos(ang), math.sin(ang))
+        half = length >> 1
+        for i in range(0, n, length):
+            w = 1.0 + 0.0j
+            for k in range(half):
+                u = a[i + k]
+                v = a[i + k + half] * w
+                a[i + k] = u + v
+                a[i + k + half] = u - v
+                w *= wlen
+        length <<= 1
+    return a
+
+
+def detect_room_resonances(
+    samples: List[float],
+    fs: int = SAMPLE_RATE,
+    f_min: float = 300.0,
+    f_max: float = 7000.0,
+    max_peaks: int = 3,
+    min_sep_hz: float = 180.0,
+) -> List[Tuple[float, float]]:
+    """Detect top narrow-band room resonance / ringing peaks (returns [(freq_hz, prominence_db)])."""
+    n_fft = 4096
+    hop = 2048
+    if len(samples) < n_fft:
+        return []
+
+    win = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (n_fft - 1))) for i in range(n_fft)]
+    half = n_fft // 2
+    avg_mag = [0.0] * half
+    frames = 0
+
+    for start in range(0, len(samples) - n_fft + 1, hop):
+        buf = [complex(samples[start + i] * win[i], 0.0) for i in range(n_fft)]
+        spec = _fft_radix2(buf)
+        for k in range(half):
+            avg_mag[k] += abs(spec[k])
+        frames += 1
+
+    if frames == 0:
+        return []
+
+    mag_db = [20.0 * math.log10(max(m / frames, 1e-9)) for m in avg_mag]
+    bin_hz = fs / n_fft
+    k_lo = max(12, int(f_min / bin_hz))
+    k_hi = min(half - 12, int(f_max / bin_hz))
+
+    # Compute local prominence above surrounding neighborhood (+/- 10 bins, excluding +/- 2)
+    candidates: List[Tuple[float, float]] = []
+    for k in range(k_lo, k_hi):
+        if mag_db[k] >= mag_db[k - 1] and mag_db[k] >= mag_db[k + 1]:
+            neigh = mag_db[k - 10 : k - 2] + mag_db[k + 3 : k + 11]
+            local_floor = sorted(neigh)[len(neigh) // 2]
+            prom = mag_db[k] - local_floor
+            if prom >= 5.5:  # distinct narrow peak (>5.5 dB above local floor)
+                # Parabolic interpolation for sub-bin Hz accuracy
+                denom = mag_db[k - 1] - 2.0 * mag_db[k] + mag_db[k + 1]
+                delta = 0.5 * (mag_db[k - 1] - mag_db[k + 1]) / denom if abs(denom) > 1e-9 else 0.0
+                freq = (k + max(-0.5, min(0.5, delta))) * bin_hz
+                candidates.append((round(freq, 1), round(prom, 1)))
+
+    candidates.sort(key=lambda item: item[1], reverse=True)
+    selected: List[Tuple[float, float]] = []
+    for freq, prom in candidates:
+        if all(abs(freq - sf) >= min_sep_hz for sf, _ in selected):
+            selected.append((freq, prom))
+            if len(selected) >= max_peaks:
+                break
+    return selected
+
+
+def generate_room_sweep_wav(path: Path, fs: int = SAMPLE_RATE, duration_s: float = 2.0) -> Path:
+    """Generate a gentle -18 dBFS log frequency sweep (250Hz -> 7000Hz) for room scanning."""
+    n = int(fs * duration_s)
+    f0, f1 = 250.0, 7000.0
+    k = math.log(f1 / f0) / duration_s
+    amp = 0.14  # gentle safe level for home theater speakers
+    samples: List[float] = []
+    for i in range(n):
+        t = i / fs
+        env = min(1.0, t / 0.08, (duration_s - t) / 0.08)
+        phase = 2.0 * math.pi * f0 * (math.exp(k * t) - 1.0) / k
+        samples.append(amp * max(0.0, env) * math.sin(phase))
+    write_mono_wav(path, samples, fs)
+    return path
+
+
 def wait_enter(prompt: str = "準備好後請按 [Enter] 繼續...") -> None:
     try:
         input(f"\n👉 {prompt}")

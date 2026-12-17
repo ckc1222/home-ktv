@@ -60,6 +60,12 @@ SWH_BODE_SHIFTER_CANDIDATES = [
     "/usr/lib/x86_64-linux-gnu/ladspa/bode_shifter_1431.so",
 ]
 
+SWH_GATE_CANDIDATES = [
+    "/usr/lib/ladspa/gate_1410.so",
+    "/usr/lib/aarch64-linux-gnu/ladspa/gate_1410.so",
+    "/usr/lib/x86_64-linux-gnu/ladspa/gate_1410.so",
+]
+
 
 def _find_ladspa_plugin(candidates: list[str]) -> Optional[str]:
     for path in candidates:
@@ -143,6 +149,10 @@ class LinuxMicMixer:
         self._master_limiter_enabled = False
         self._master_limiter_db = -3
         self._ktv_aec_enabled = False
+        self._noise_gate_enabled = False
+        self._noise_gate_threshold_db = -42
+        self._notch_enabled = False
+        self._notch_freqs: list[float] = []
 
         # Subprocesses / handles
         self._limiter_proc: Optional[subprocess.Popen] = None
@@ -158,16 +168,18 @@ class LinuxMicMixer:
         self._has_sox = shutil.which("sox") is not None
         self._swh_limiter_so = _find_ladspa_plugin(SWH_LIMITER_CANDIDATES)
         self._swh_bode_so = _find_ladspa_plugin(SWH_BODE_SHIFTER_CANDIDATES)
+        self._swh_gate_so = _find_ladspa_plugin(SWH_GATE_CANDIDATES)
 
         if self.preferred_mode == "external":
             logger.info("麥克風模式：external（外接硬體混音器模式，Pi 4 不啟用軟體麥克風迴路）")
         else:
             logger.info(
-                "麥克風模式：%s（PipeWire=%s, Limiter=%s, FreqShift=%s, SoX=%s）",
+                "麥克風模式：%s（PipeWire=%s, Limiter=%s, FreqShift=%s, Gate=%s, SoX=%s）",
                 self.preferred_mode,
                 self._has_pipewire,
                 bool(self._swh_limiter_so),
                 bool(self._swh_bode_so),
+                bool(self._swh_gate_so),
                 self._has_sox,
             )
 
@@ -191,6 +203,10 @@ class LinuxMicMixer:
         ktv_aec_enabled: bool = False,
         mode: Optional[str] = None,
         freq_shift_hz: float = 4.0,
+        noise_gate_enabled: bool = False,
+        noise_gate_threshold_db: int = -42,
+        notch_enabled: bool = False,
+        notch_freqs: Optional[list[float]] = None,
     ) -> bool:
         """Apply new audio/mic state. Returns True if mpv's target sink changed."""
         mode_changed = False
@@ -209,6 +225,14 @@ class LinuxMicMixer:
         master_limiter_enabled = bool(master_limiter_enabled)
         master_limiter_db = max(-12, min(0, int(master_limiter_db)))
         ktv_aec_enabled = bool(ktv_aec_enabled) and self.preferred_mode == "pipewire"
+        noise_gate_enabled = bool(noise_gate_enabled)
+        noise_gate_threshold_db = max(-60, min(-20, int(noise_gate_threshold_db)))
+        notch_enabled = bool(notch_enabled)
+        clean_notches = [
+            round(float(f), 1)
+            for f in (notch_freqs or [])[:3]
+            if 200.0 <= float(f) <= 7500.0
+        ]
 
         prev_mpv_sink = self.mpv_target_sink
 
@@ -248,13 +272,30 @@ class LinuxMicMixer:
                 self._reverb = reverb
                 self._anti_howl = anti_howl
                 self._freq_shift_hz = freq_shift_hz
+                self._noise_gate_enabled = noise_gate_enabled
+                self._noise_gate_threshold_db = noise_gate_threshold_db
+                self._notch_enabled = notch_enabled
+                self._notch_freqs = clean_notches
             else:
                 shift_changed = anti_howl and abs(self._freq_shift_hz - freq_shift_hz) >= 0.4
+                gate_changed = (
+                    noise_gate_enabled != self._noise_gate_enabled
+                    or (
+                        noise_gate_enabled
+                        and abs(noise_gate_threshold_db - self._noise_gate_threshold_db) >= 2
+                    )
+                )
+                notch_changed = (
+                    notch_enabled != self._notch_enabled
+                    or (notch_enabled and clean_notches != self._notch_freqs)
+                )
                 need_mic_restart = (
                     not self._enabled
                     or mode_changed
                     or self._anti_howl != anti_howl
                     or shift_changed
+                    or gate_changed
+                    or notch_changed
                     or (self._reverb > 0) != (reverb > 0)
                     or (reverb > 0 and abs(self._reverb - reverb) >= 12)
                     or (self._active_backend == "sox" and abs(self._volume - volume) >= 10)
@@ -266,6 +307,10 @@ class LinuxMicMixer:
                 self._reverb = reverb
                 self._anti_howl = anti_howl
                 self._freq_shift_hz = freq_shift_hz
+                self._noise_gate_enabled = noise_gate_enabled
+                self._noise_gate_threshold_db = noise_gate_threshold_db
+                self._notch_enabled = notch_enabled
+                self._notch_freqs = clean_notches
 
                 if need_mic_restart:
                     self._stop_mic()
@@ -585,6 +630,45 @@ context.modules = [
         ]
         links = []
         last_out_port = "hpf:Out"
+
+        # 1. Soft Noise Gate (0 ms latency): attenuates idle mic by -16 dB to cut feedback loops
+        if self._noise_gate_enabled and self._swh_gate_so:
+            nodes.append(
+                f"""                    {{
+                        type   = ladspa
+                        name   = noise_gate
+                        plugin = "{self._swh_gate_so}"
+                        label  = gate
+                        control = {{
+                            "Threshold (dB)" = {float(self._noise_gate_threshold_db):.1f}
+                            "Attack (ms)" = 2.0
+                            "Hold (ms)" = 180.0
+                            "Decay (ms)" = 120.0
+                            "Range (dB)" = -16.0
+                        }}
+                    }}"""
+            )
+            links.append(
+                f'                    {{ output = "{last_out_port}" input = "noise_gate:Input" }}'
+            )
+            last_out_port = "noise_gate:Output"
+
+        # 2. Learned Room Resonance Notch Filters (PipeWire native bq_notch, 0 ms latency)
+        if self._notch_enabled and self._notch_freqs:
+            for idx, freq in enumerate(self._notch_freqs[:3], start=1):
+                node_name = f"room_notch_{idx}"
+                nodes.append(
+                    f"""                    {{
+                        type   = builtin
+                        name   = {node_name}
+                        label  = bq_notch
+                        control = {{ "Freq" = {freq:.1f} "Q" = 25.0 }}
+                    }}"""
+                )
+                links.append(
+                    f'                    {{ output = "{last_out_port}" input = "{node_name}:In" }}'
+                )
+                last_out_port = f"{node_name}:Out"
 
         if self._anti_howl:
             # Zero-latency SSB Frequency Shifter (breaks acoustic feedback phase lock)

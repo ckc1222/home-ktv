@@ -128,6 +128,30 @@ class KTVRoomState:
         self.master_limiter_enabled: bool = True  # 系統總輸出限幅保護（保護劇院喇叭）
         self.master_limiter_db: int = -3          # 總輸出限幅上限 (-12 ~ 0 dB)
         self.ktv_aec_enabled: bool = False        # KTV 伴奏參考消回音（僅抵消伴奏漏音）
+        self.noise_gate_enabled: bool = False     # 柔和噪聲門（沒唱自動關小麥克風防嘯叫）
+        self.noise_gate_threshold_db: int = -42   # 噪聲門門檻 (-60 ~ -20 dB)
+        self.notch_enabled: bool = False          # 客廳共振陷波濾波器 (bq_notch)
+        self.notch_freqs: List[float] = self._load_saved_notches()
+
+    @staticmethod
+    def _load_saved_notches() -> List[float]:
+        p = CACHE_DIR / "room_notches.json"
+        if p.exists():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return [round(float(f), 1) for f in data[:3] if 200.0 <= float(f) <= 7500.0]
+            except Exception:
+                pass
+        return []
+
+    def _save_notches(self) -> None:
+        try:
+            (CACHE_DIR / "room_notches.json").write_text(
+                json.dumps(self.notch_freqs), encoding="utf-8"
+            )
+        except Exception:
+            pass
 
     def to_dict(self):
         cur = None
@@ -166,6 +190,10 @@ class KTVRoomState:
             "master_limiter_enabled": self.master_limiter_enabled,
             "master_limiter_db": self.master_limiter_db,
             "ktv_aec_enabled": self.ktv_aec_enabled,
+            "noise_gate_enabled": self.noise_gate_enabled,
+            "noise_gate_threshold_db": self.noise_gate_threshold_db,
+            "notch_enabled": self.notch_enabled,
+            "notch_freqs": self.notch_freqs,
             "server_ip": get_local_ip(),
         }
 
@@ -717,6 +745,21 @@ async def websocket_endpoint(ws: WebSocket):
                     room.master_limiter_db = max(-12, min(0, int(msg["master_limiter_db"])))
                 if "ktv_aec_enabled" in msg:
                     room.ktv_aec_enabled = bool(msg["ktv_aec_enabled"])
+                if "noise_gate_enabled" in msg:
+                    room.noise_gate_enabled = bool(msg["noise_gate_enabled"])
+                if "noise_gate_threshold_db" in msg:
+                    room.noise_gate_threshold_db = max(
+                        -60, min(-20, int(msg["noise_gate_threshold_db"]))
+                    )
+                if "notch_enabled" in msg:
+                    room.notch_enabled = bool(msg["notch_enabled"])
+                if "notch_freqs" in msg and isinstance(msg["notch_freqs"], list):
+                    room.notch_freqs = [
+                        round(float(f), 1)
+                        for f in msg["notch_freqs"][:3]
+                        if 200.0 <= float(f) <= 7500.0
+                    ]
+                    room._save_notches()
                 await broadcast_state()
                 if "toast" in msg:
                     await broadcast({"type": "toast", "text": msg["toast"]})
@@ -771,7 +814,7 @@ async def websocket_endpoint(ws: WebSocket):
 
             elif action == "run_pi_test":
                 test_type = str(msg.get("test_type", "latency"))
-                if test_type in ("latency", "limiter"):
+                if test_type in ("latency", "limiter", "scan_room"):
                     await broadcast(
                         {
                             "type": "command",
@@ -782,6 +825,20 @@ async def websocket_endpoint(ws: WebSocket):
                     )
 
             elif action == "pi_test_result":
+                # If room scan returned detected notch frequencies, save & enable them automatically
+                if (
+                    msg.get("test_type") == "scan_room"
+                    and msg.get("ok")
+                    and isinstance(msg.get("notch_freqs"), list)
+                ):
+                    room.notch_freqs = [
+                        round(float(f), 1)
+                        for f in msg["notch_freqs"][:3]
+                        if 200.0 <= float(f) <= 7500.0
+                    ]
+                    room.notch_enabled = len(room.notch_freqs) > 0
+                    room._save_notches()
+                    await broadcast_state()
                 await broadcast(
                     {
                         "type": "pi_test_result",

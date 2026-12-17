@@ -593,10 +593,13 @@ class HomeKTVPiPlayer:
             asyncio.create_task(self._run_remote_pi_test(test_type, limiter_db))
 
     async def _run_remote_pi_test(self, test_type: str, limiter_db: int) -> None:
-        """Run loopback latency or limiter self-test triggered from phone UI."""
-        await self._show_toast(
-            f"🧪 正在執行 Pi 4 {'環路延遲' if test_type == 'latency' else 'Limiter 限幅'}檢測..."
-        )
+        """Run loopback latency, limiter, or room resonance scan triggered from phone UI."""
+        labels = {
+            "latency": "環路延遲",
+            "limiter": "Limiter 限幅",
+            "scan_room": "客廳共振點掃描",
+        }
+        await self._show_toast(f"🧪 正在執行 Pi 4 {labels.get(test_type, test_type)}...")
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
             None, self._execute_pi_test_sync, test_type, limiter_db
@@ -715,6 +718,45 @@ class HomeKTVPiPlayer:
                     "summary": f"🛡️ Limiter ({limiter_db} dB) 壓制量：{delta:+.1f} dB（{'✅ 生效' if ok_flag else '⚠️ 不明顯'}）",
                     "detail": f"OFF 峰值 {peak_off:+.1f} dBFS → ON 峰值 {peak_on:+.1f} dBFS",
                 }
+
+            elif test_type == "scan_room":
+                from test_pi_loopback import detect_room_resonances, generate_room_sweep_wav
+
+                sweep_wav = Path("/tmp/pi_ktv_room_sweep.wav")
+                generate_room_sweep_wav(sweep_wav, duration_s=2.0)
+                ok_scan = record_and_play(
+                    sweep_wav,
+                    RECORD_WAV,
+                    duration_s=2.0,
+                    target_sink=self.mic.mpv_target_sink,
+                    capture_source=self.mic.capture_device,
+                )
+                if not ok_scan:
+                    return {
+                        "test_type": "scan_room",
+                        "ok": False,
+                        "summary": "❌ 無法執行客廳掃描（請確認 Pi 4 音訊裝置正常）",
+                        "detail": "",
+                    }
+                rec_room, fs_room = read_mono_wav(RECORD_WAV)
+                peaks = detect_room_resonances(rec_room, fs=fs_room, max_peaks=3)
+                if not peaks:
+                    return {
+                        "test_type": "scan_room",
+                        "ok": True,
+                        "notch_freqs": [],
+                        "summary": "🎯 客廳聲學平順，未偵測到明顯尖銳共振峰！",
+                        "detail": "（若實唱時有特定頻率容易起嘯，可把麥克風放在常唱位置再掃一次）",
+                    }
+                freqs = [f for f, _ in peaks]
+                desc = "、".join(f"{int(round(f))} Hz (+{p:.1f}dB)" for f, p in peaks)
+                return {
+                    "test_type": "scan_room",
+                    "ok": True,
+                    "notch_freqs": freqs,
+                    "summary": f"🎯 已抓到 {len(freqs)} 個共振點並自動啟用陷波濾波！",
+                    "detail": f"已鎖定：{desc}（已自動存檔，重開機保留）",
+                }
         except Exception as exc:
             return {
                 "test_type": test_type,
@@ -742,6 +784,10 @@ class HomeKTVPiPlayer:
             ktv_aec_enabled=bool(state.get("ktv_aec_enabled", False)),
             mode=state.get("mic_mode"),
             freq_shift_hz=float(state.get("freq_shift_hz", 4.0)),
+            noise_gate_enabled=bool(state.get("noise_gate_enabled", False)),
+            noise_gate_threshold_db=int(state.get("noise_gate_threshold_db", -42)),
+            notch_enabled=bool(state.get("notch_enabled", False)),
+            notch_freqs=state.get("notch_freqs", []),
         )
 
         # 3. Song & Vocal / Pitch handling
