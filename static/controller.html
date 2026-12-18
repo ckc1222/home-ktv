@@ -476,8 +476,13 @@
           <span id="ctrlMusicVolVal" style="width:45px; text-align:right;">85%</span>
         </div>
 
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; padding-top:4px;">
+          <input type="checkbox" id="ctrlAntiHowl" onchange="sendRemoteMicUpdate('🛡️ 已切換防嘯叫（微移頻＋高頻抑制）')" />
+          <span>🔇 防喇叭嘯叫（微移頻＋高頻抑制）</span>
+        </label>
+
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.08); flex-wrap:wrap;">
-          <span style="font-size:0.78rem; color:var(--muted);">耳機／HDMI／麥克風切換、防嘯叫與環路檢測</span>
+          <span style="font-size:0.78rem; color:var(--muted);">耳機／HDMI／麥克風切換、微調參數與環路檢測</span>
           <a href="/settings" class="pitch-btn" style="text-decoration:none; color:var(--accent-2); border-color:rgba(0,229,255,0.35);">⚙️ 前往系統設定台 →</a>
         </div>
       </div>
@@ -595,6 +600,8 @@
         document.getElementById('ctrlReverbVal').textContent = `${roomState.reverb_level ?? 0}%`;
         document.getElementById('ctrlMusicVol').value = roomState.volume ?? 85;
         document.getElementById('ctrlMusicVolVal').textContent = `${roomState.volume ?? 85}%`;
+        const antiHowlChk = document.getElementById('ctrlAntiHowl');
+        if (antiHowlChk) antiHowlChk.checked = !!roomState.anti_howl;
       }
 
       renderQueue();
@@ -670,6 +677,7 @@
       const micVol = parseInt(document.getElementById('ctrlMicVol').value, 10);
       const rev = parseInt(document.getElementById('ctrlReverb').value, 10);
       const musVol = parseInt(document.getElementById('ctrlMusicVol').value, 10);
+      const antiHowl = document.getElementById('ctrlAntiHowl').checked;
       document.getElementById('ctrlMicVolVal').textContent = `${micVol}%`;
       document.getElementById('ctrlReverbVal').textContent = `${rev}%`;
       document.getElementById('ctrlMusicVolVal').textContent = `${musVol}%`;
@@ -678,7 +686,8 @@
         action: 'update_mic',
         mic_volume: micVol,
         reverb_level: rev,
-        volume: musVol
+        volume: musVol,
+        anti_howl: antiHowl
       };
       if (typeof toastMsg === 'string' && toastMsg) {
         payload.toast = toastMsg;
