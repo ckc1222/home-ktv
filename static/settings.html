@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="KTV 系統設定" />
+  <title>⚙️ Home KTV 系統與音訊設定台</title>
+  <style>
+    :root {
+      --bg: #0b0d14;
+      --card: #151926;
+      --card-hover: #1e2436;
+      --accent: #ff2e93;
+      --accent-2: #00e5ff;
+      --text: #f3f5fa;
+      --muted: #8b95b0;
+      --border: rgba(255, 255, 255, 0.08);
+      --success: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Heiti TC", sans-serif;
+      background: radial-gradient(circle at top right, #1f1135 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding-bottom: 70px;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(11, 13, 20, 0.9);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+    }
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .brand {
+      font-weight: 800;
+      font-size: 1.1rem;
+      background: linear-gradient(90deg, #00e5ff, #ff2e93);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .nav-links {
+      display: flex;
+      gap: 8px;
+    }
+    .nav-btn {
+      text-decoration: none;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent-2);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(0, 229, 255, 0.08);
+      cursor: pointer;
+    }
+    .nav-btn.primary {
+      color: #fff;
+      border-color: rgba(255, 46, 147, 0.5);
+      background: rgba(255, 46, 147, 0.2);
+    }
+    .container {
+      padding: 14px 16px;
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .card-head h2 {
+      font-size: 1.02rem;
+      font-weight: 800;
+    }
+    .sub-desc {
+      color: var(--muted);
+      font-size: 0.8rem;
+      line-height: 1.5;
+      margin-bottom: 12px;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 9px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn:active { transform: scale(0.96); }
+    .btn.accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn.success {
+      background: var(--success);
+      border-color: var(--success);
+      color: #fff;
+    }
+    .device-group-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--accent-2);
+      margin: 10px 0 8px;
+    }
+    .device-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .device-item {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .device-item.is-default {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .device-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .device-name {
+      font-size: 0.88rem;
+      font-weight: 700;
+      word-break: break-word;
+    }
+    .device-badge {
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 99px;
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      flex-shrink: 0;
+    }
+    .device-vol-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8rem;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.88rem;
+    }
+    .slider-label {
+      width: 102px;
+      flex-shrink: 0;
+    }
+    .slider-val {
+      width: 54px;
+      text-align: right;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    input[type="range"] {
+      flex: 1;
+      cursor: pointer;
+    }
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .row-between {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .stat-box {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .stat-k {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .stat-v {
+      font-size: 0.95rem;
+      font-weight: 800;
+    }
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(16, 185, 129, 0.95);
+      color: #fff;
+      padding: 10px 20px;
+      border-radius: 99px;
+      font-weight: 700;
+      font-size: 0.88rem;
+      box-shadow: 0 8px 25px rgba(0, 0, 0, 0.5);
+      display: none;
+      z-index: 100;
+      max-width: 90vw;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="top-row">
+      <div class="brand">⚙️ HOME KTV 系統與音訊設定台</div>
+      <div class="nav-links">
+        <a href="/" class="nav-btn primary">← 返回點歌台</a>
+        <a href="/tv" target="_blank" class="nav-btn">📺 網頁電視端</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- 1. PipeWire 音訊裝置切換 -->
+    <div class="card" style="border-color:rgba(16,185,129,0.4);">
+      <div class="card-head">
+        <h2>🎧 音訊裝置切換（耳機 / HDMI / USB 麥克風）</h2>
+        <button class="btn" onclick="loadAudioDevices(true)">🔄 重新掃描裝置</button>
+      </div>
+      <p class="sub-desc">
+        直接切換 Raspberry Pi 的預設聲音輸出與麥克風收音來源（PipeWire 即時生效）。如果耳麥聽不到自己聲音，確認「輸出」與「輸入」都選在正確裝置，並在下方開啟麥克風！
+      </p>
+
+      <div class="device-group-title">🔊 聲音輸出裝置（喇叭 / HDMI / 耳機）</div>
+      <div class="device-list" id="sinkList">
+        <div style="color:var(--muted); font-size:0.84rem;">載入中...</div>
+      </div>
+
+      <div class="device-group-title" style="margin-top:16px;">🎙️ 麥克風輸入裝置（USB 耳麥 / 錄音介面）</div>
+      <div class="device-list" id="sourceList">
+        <div style="color:var(--muted); font-size:0.84rem;">載入中...</div>
+      </div>
+    </div>
+
+    <!-- 2. 進階 KTV 混音與劇院保護設定 -->
+    <div class="card" style="border-color:rgba(255,46,147,0.4);">
+      <div class="card-head">
+        <h2>🎛️ Pi 4 麥克風架構與劇院防嘯叫設定</h2>
+        <button class="btn accent" id="remoteMicBtn" onclick="toggleRemoteMic()">🎙️ 開啟麥克風</button>
+      </div>
+      <div class="stack">
+        <div class="row-between">
+          <span style="color:var(--muted); font-size:0.86rem;">🎛️ 麥克風架構 (Pi 4)</span>
+          <div style="display:flex; gap:6px;">
+            <button class="btn" id="micModePwBtn" onclick="setMicMode('pipewire')">🍓 Pi 4 軟體混音</button>
+            <button class="btn" id="micModeExtBtn" onclick="setMicMode('external')">🎛️ 外接混音器</button>
+          </div>
+        </div>
+
+        <div class="slider-row">
+          <span class="slider-label">🎙️ 人聲音量</span>
+          <input type="range" id="ctrlMicVol" min="0" max="200" value="100" style="accent-color:#ff2e93;" onchange="sendRemoteMicUpdate()" />
+          <span class="slider-val" id="ctrlMicVolVal">100%</span>
+        </div>
+
+        <div class="slider-row">
+          <span class="slider-label">✨ KTV 迴音</span>
+          <input type="range" id="ctrlReverb" min="0" max="100" value="0" style="accent-color:#00e5ff;" onchange="sendRemoteMicUpdate()" />
+          <span class="slider-val" id="ctrlReverbVal">0%</span>
+        </div>
+
+        <div class="slider-row">
+          <span class="slider-label">🎵 伴奏音量</span>
+          <input type="range" id="ctrlMusicVol" min="0" max="100" value="85" style="accent-color:#10b981;" onchange="sendRemoteMicUpdate()" />
+          <span class="slider-val" id="ctrlMusicVolVal">85%</span>
+        </div>
+
+        <hr style="border:none; border-top:1px solid rgba(255,255,255,0.1);" />
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" id="ctrlMasterLimiter" checked onchange="sendRemoteMicUpdate('🛡️ 已更新總輸出限幅保護')" />
+          <span>🛡️ 總輸出限幅保護（保護劇院喇叭）</span>
+        </label>
+
+        <div class="slider-row" id="ctrlLimiterDbRow">
+          <span class="slider-label" style="color:var(--muted);">🔊 限幅上限</span>
+          <input type="range" id="ctrlLimiterDb" min="-12" max="0" step="1" value="-3" style="accent-color:#f59e0b;" onchange="sendRemoteMicUpdate()" />
+          <span class="slider-val" id="ctrlLimiterDbVal">-3 dB</span>
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" id="ctrlKtvAec" onchange="sendRemoteMicUpdate('🎧 已切換 KTV 伴奏參考消回音')" />
+          <span>🎧 KTV 伴奏消回音（僅抵消伴奏漏音）</span>
+        </label>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" id="ctrlAntiHowl" onchange="sendRemoteMicUpdate('🛡️ 已切換防嘯叫（微移頻＋高頻抑制）')" />
+          <span>🔇 防喇叭嘯叫（微移頻＋高頻抑制）</span>
+        </label>
+
+        <div class="slider-row" id="ctrlFreqShiftRow">
+          <span class="slider-label" style="color:var(--muted);">〰️ 微移頻量</span>
+          <input type="range" id="ctrlFreqShift" min="0" max="8" step="0.5" value="4" style="accent-color:#a855f7;" onchange="sendRemoteMicUpdate()" />
+          <span class="slider-val" id="ctrlFreqShiftVal">+4.0 Hz</span>
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" id="ctrlNoiseGate" onchange="sendRemoteMicUpdate('🚪 已切換柔和噪聲門')" />
+          <span>🚪 柔和噪聲門（沒唱自動降噪防嘯叫）</span>
+        </label>
+
+        <div class="slider-row" id="ctrlGateThreshRow">
+          <span class="slider-label" style="color:var(--muted);">🎚️ 噪聲門檻</span>
+          <input type="range" id="ctrlGateThresh" min="-60" max="-20" step="1" value="-42" style="accent-color:#38bdf8;" onchange="sendRemoteMicUpdate()" />
+          <span class="slider-val" id="ctrlGateThreshVal">-42 dB</span>
+        </div>
+
+        <div class="row-between">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+            <input type="checkbox" id="ctrlNotch" onchange="sendRemoteMicUpdate('🎯 已切換客廳共振陷波濾波')" />
+            <span>🎯 客廳共振陷波濾波</span>
+          </label>
+          <button class="btn" style="font-size:0.75rem; padding:4px 10px;" onclick="clearRoomNotches()">🗑️ 清除</button>
+        </div>
+        <div id="ctrlNotchFreqsDisplay" style="font-size:0.78rem; color:var(--muted); margin-top:-6px;">
+          尚未掃描客廳共振點（可按下方「🎯 掃描客廳共振點」）
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. Pi 4 外接環路實機檢測 -->
+    <div class="card" style="border-color:rgba(0,229,255,0.35);">
+      <div class="card-head">
+        <h2>🧪 Pi 4 外接環路實機檢測</h2>
+      </div>
+      <p class="sub-desc">
+        免開 Onkyo 擴大機！接上 3.5mm 環路線（USB 耳機輸出 → 麥克風輸入，輸出音量先設 15%~25%）即可一鍵量測真實延遲與限幅保護；或在客廳常唱位置掃描共振峰。
+      </p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        <button class="btn" style="flex:1; min-width:120px; background:rgba(0,229,255,0.18); border-color:#00e5ff;" onclick="runPiTest('latency')">⏱️ 測環路延遲</button>
+        <button class="btn" style="flex:1; min-width:120px; background:rgba(245,158,11,0.18); border-color:#f59e0b;" onclick="runPiTest('limiter')">🛡️ 測 Limiter</button>
+        <button class="btn" style="flex:1; min-width:140px; background:rgba(168,85,247,0.2); border-color:#a855f7;" onclick="runPiTest('scan_room')">🎯 掃描客廳共振點</button>
+      </div>
+      <div id="piTestResultBox" style="background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:10px 12px; font-size:0.84rem; color:var(--muted); min-height:42px;">
+        尚未執行檢測 — 按上方按鈕開始量測。
+      </div>
+      <details style="margin-top:10px; font-size:0.78rem; color:var(--muted); line-height:1.6;">
+        <summary style="cursor:pointer; color:#00e5ff; font-weight:700;">📖 查看詳細測試步驟與安全須知</summary>
+        <div style="margin-top:6px; padding-left:6px;">
+          1. <strong>3.5mm 線環路（測延遲與 Limiter 最準）</strong>：將 3.5mm 公對公線從 USB 音效卡耳機孔接回麥克風孔，<strong>輸出音量先調至 15%~25%</strong> 避免過載。<br/>
+          2. <strong>桌上小耳機環路（測真實空氣防嘯叫）</strong>：小耳機靠近麥克風 15~25cm，先關防嘯叫慢慢拉高音量找到快起嘯的點，再勾選上方「防喇叭嘯叫」確認嘯叫消失。<br/>
+          3. <strong>Onkyo 擴大機建議</strong>：實戰接劇院時，請關閉 HDMI 的 A/V Sync (設 0ms)、切 Stereo/Direct，並在 Onkyo 鎖定 Maximum Volume。
+        </div>
+      </details>
+    </div>
+
+    <!-- 4. Raspberry Pi 系統狀態 -->
+    <div class="card">
+      <div class="card-head">
+        <h2>🍓 Raspberry Pi 系統狀態</h2>
+        <button class="btn" onclick="loadSystemStatus(true)">🔄 更新狀態</button>
+      </div>
+      <div class="stat-grid" id="sysStatGrid">
+        <div class="stat-box"><div class="stat-k">狀態</div><div class="stat-v">載入中...</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toastBox"></div>
+
+  <script>
+    let ws;
+    let roomState = {};
+
+    function showToast(text) {
+      const el = document.getElementById('toastBox');
+      el.textContent = text;
+      el.style.display = 'block';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2400);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === 'state_update') {
+          roomState = data;
+          renderRoomSettings();
+        } else if (data.type === 'toast') {
+          showToast(data.text);
+        } else if (data.type === 'pi_test_result') {
+          const box = document.getElementById('piTestResultBox');
+          if (box) {
+            box.style.color = data.ok ? '#a7f3d0' : '#fde68a';
+            box.innerHTML = `<strong>${escapeHtml(data.summary)}</strong>${data.detail ? '<br/><span style="color:var(--muted);">' + escapeHtml(data.detail) + '</span>' : ''}`;
+          }
+        }
+      };
+      ws.onclose = () => setTimeout(connectWS, 1500);
+    }
+
+    function sendAction(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    }
+
+    function renderRoomSettings() {
+      const rBtn = document.getElementById('remoteMicBtn');
+      rBtn.textContent = roomState.mic_enabled ? '🎙️ 麥克風已開啟 (點此關閉)' : '🎙️ 開啟麥克風';
+      rBtn.className = roomState.mic_enabled ? 'btn success' : 'btn accent';
+
+      const micVol = roomState.mic_volume ?? 100;
+      const rev = roomState.reverb_level ?? 0;
+      const musVol = roomState.volume ?? 85;
+      document.getElementById('ctrlMicVol').value = micVol;
+      document.getElementById('ctrlMicVolVal').textContent = `${micVol}%`;
+      document.getElementById('ctrlReverb').value = rev;
+      document.getElementById('ctrlReverbVal').textContent = `${rev}%`;
+      document.getElementById('ctrlMusicVol').value = musVol;
+      document.getElementById('ctrlMusicVolVal').textContent = `${musVol}%`;
+
+      const limChk = document.getElementById('ctrlMasterLimiter');
+      limChk.checked = roomState.master_limiter_enabled ?? true;
+      const limDb = roomState.master_limiter_db ?? -3;
+      document.getElementById('ctrlLimiterDb').value = limDb;
+      document.getElementById('ctrlLimiterDbVal').textContent = `${limDb} dB`;
+      document.getElementById('ctrlLimiterDbRow').style.opacity = limChk.checked ? '1' : '0.45';
+
+      document.getElementById('ctrlKtvAec').checked = !!roomState.ktv_aec_enabled;
+      document.getElementById('ctrlAntiHowl').checked = !!roomState.anti_howl;
+      const fShift = roomState.freq_shift_hz ?? 4.0;
+      document.getElementById('ctrlFreqShift').value = fShift;
+      document.getElementById('ctrlFreqShiftVal').textContent = `+${Number(fShift).toFixed(1)} Hz`;
+      document.getElementById('ctrlFreqShiftRow').style.opacity = roomState.anti_howl ? '1' : '0.45';
+
+      const mMode = roomState.mic_mode || 'pipewire';
+      document.getElementById('micModePwBtn').style.background = mMode === 'pipewire' ? 'rgba(255,46,147,0.45)' : '';
+      document.getElementById('micModeExtBtn').style.background = mMode === 'external' ? 'rgba(0,229,255,0.35)' : '';
+
+      document.getElementById('ctrlNoiseGate').checked = !!roomState.noise_gate_enabled;
+      const gateTh = roomState.noise_gate_threshold_db ?? -42;
+      document.getElementById('ctrlGateThresh').value = gateTh;
+      document.getElementById('ctrlGateThreshVal').textContent = `${gateTh} dB`;
+      document.getElementById('ctrlGateThreshRow').style.opacity = roomState.noise_gate_enabled ? '1' : '0.45';
+
+      document.getElementById('ctrlNotch').checked = !!roomState.notch_enabled;
+      const nFreqs = roomState.notch_freqs || [];
+      document.getElementById('ctrlNotchFreqsDisplay').textContent = nFreqs.length > 0
+        ? `已鎖定共振頻率：${nFreqs.map(f => Math.round(f) + ' Hz').join('、')}`
+        : '尚未掃描客廳共振點（可按下方「🎯 掃描客廳共振點」）';
+    }
+
+    function toggleRemoteMic() {
+      sendAction({
+        action: 'update_mic',
+        mic_enabled: !roomState.mic_enabled,
+        toast: !roomState.mic_enabled ? '🎙️ 已發送開啟麥克風指令' : '🔇 麥克風已關閉'
+      });
+    }
+
+    function setMicMode(mode) {
+      sendAction({
+        action: 'update_mic',
+        mic_mode: mode,
+        toast: mode === 'external' ? '🎛️ 已切換為外接硬體混音器模式' : '🍓 已切換為 Pi 4 軟體混音模式'
+      });
+    }
+
+    function sendRemoteMicUpdate(toastMsg) {
+      const payload = {
+        action: 'update_mic',
+        mic_volume: parseInt(document.getElementById('ctrlMicVol').value, 10),
+        reverb_level: parseInt(document.getElementById('ctrlReverb').value, 10),
+        volume: parseInt(document.getElementById('ctrlMusicVol').value, 10),
+        master_limiter_enabled: document.getElementById('ctrlMasterLimiter').checked,
+        master_limiter_db: parseInt(document.getElementById('ctrlLimiterDb').value, 10),
+        ktv_aec_enabled: document.getElementById('ctrlKtvAec').checked,
+        anti_howl: document.getElementById('ctrlAntiHowl').checked,
+        freq_shift_hz: parseFloat(document.getElementById('ctrlFreqShift').value),
+        noise_gate_enabled: document.getElementById('ctrlNoiseGate').checked,
+        noise_gate_threshold_db: parseInt(document.getElementById('ctrlGateThresh').value, 10),
+        notch_enabled: document.getElementById('ctrlNotch').checked
+      };
+      document.getElementById('ctrlMicVolVal').textContent = `${payload.mic_volume}%`;
+      document.getElementById('ctrlReverbVal').textContent = `${payload.reverb_level}%`;
+      document.getElementById('ctrlMusicVolVal').textContent = `${payload.volume}%`;
+      document.getElementById('ctrlLimiterDbVal').textContent = `${payload.master_limiter_db} dB`;
+      document.getElementById('ctrlLimiterDbRow').style.opacity = payload.master_limiter_enabled ? '1' : '0.45';
+      document.getElementById('ctrlFreqShiftVal').textContent = `+${payload.freq_shift_hz.toFixed(1)} Hz`;
+      document.getElementById('ctrlFreqShiftRow').style.opacity = payload.anti_howl ? '1' : '0.45';
+      document.getElementById('ctrlGateThreshVal').textContent = `${payload.noise_gate_threshold_db} dB`;
+      document.getElementById('ctrlGateThreshRow').style.opacity = payload.noise_gate_enabled ? '1' : '0.45';
+      if (typeof toastMsg === 'string' && toastMsg) payload.toast = toastMsg;
+      sendAction(payload);
+    }
+
+    function clearRoomNotches() {
+      sendAction({
+        action: 'update_mic',
+        notch_enabled: false,
+        notch_freqs: [],
+        toast: '🗑️ 已清除客廳共振陷波頻率'
+      });
+    }
+
+    function runPiTest(testType) {
+      const box = document.getElementById('piTestResultBox');
+      if (box) {
+        box.style.color = '#00e5ff';
+        const msgs = {
+          latency: '⏳ 正在發送脈衝測試音並量測環路延遲（約 2 秒）...',
+          limiter: '⏳ 正在進行 Limiter OFF / ON 峰值對照測試（約 3 秒）...',
+          scan_room: '⏳ 正在播放輕柔掃頻音並分析客廳共振峰（約 2.5 秒，請保持安靜）...'
+        };
+        box.textContent = msgs[testType] || '⏳ 檢測中...';
+      }
+      sendAction({ action: 'run_pi_test', test_type: testType });
+    }
+
+    async function loadAudioDevices(notify = false) {
+      try {
+        const res = await fetch('/api/audio/devices');
+        const data = await res.json();
+        renderAudioDevices(data);
+        if (notify) showToast('🔄 已重新掃描音訊裝置');
+      } catch (e) {
+        document.getElementById('sinkList').innerHTML = '<div style="color:var(--danger);">無法讀取音訊裝置</div>';
+      }
+    }
+
+    function renderDeviceList(elId, items, kind) {
+      const el = document.getElementById(elId);
+      if (!items || items.length === 0) {
+        el.innerHTML = `<div style="color:var(--muted); font-size:0.84rem;">未偵測到${kind === 'sink' ? '輸出' : '輸入'}裝置</div>`;
+        return;
+      }
+      el.innerHTML = items.map((d) => `
+        <div class="device-item ${d.is_default ? 'is-default' : ''}">
+          <div class="device-top">
+            <div class="device-name">${escapeHtml(d.name)}</div>
+            ${d.is_default
+              ? '<span class="device-badge">✓ 目前預設</span>'
+              : `<button class="btn" onclick="controlAudioDevice(${d.id}, 'set_default')">設為預設</button>`}
+          </div>
+          <div class="device-vol-row">
+            <button class="btn" style="padding:4px 9px;" onclick="controlAudioDevice(${d.id}, 'toggle_mute')">${d.muted ? '🔇' : '🔊'}</button>
+            <input type="range" min="0" max="${kind === 'source' ? 150 : 100}" value="${d.volume}" style="accent-color:${d.is_default ? '#10b981' : '#8b95b0'};"
+              oninput="document.getElementById('devVol_${d.id}').textContent = this.value + '%'"
+              onchange="controlAudioDevice(${d.id}, 'set_volume', this.value)" />
+            <span id="devVol_${d.id}" style="width:44px; text-align:right;">${d.volume}%</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderAudioDevices(data) {
+      if (!data.supported) {
+        const msg = '<div style="color:var(--muted); font-size:0.84rem;">此主機未安裝 PipeWire (wpctl)，音訊裝置切換僅適用於 Raspberry Pi / Linux。</div>';
+        document.getElementById('sinkList').innerHTML = msg;
+        document.getElementById('sourceList').innerHTML = msg;
+        return;
+      }
+      renderDeviceList('sinkList', data.sinks, 'sink');
+      renderDeviceList('sourceList', data.sources, 'source');
+    }
+
+    async function controlAudioDevice(id, action, volume) {
+      try {
+        const res = await fetch('/api/audio/device', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, action, volume: volume !== undefined ? parseInt(volume, 10) : undefined })
+        });
+        const data = await res.json();
+        renderAudioDevices(data);
+        if (action === 'set_default') showToast('✅ 已切換預設音訊裝置');
+      } catch (e) {
+        showToast('⚠️ 切換音訊裝置失敗');
+      }
+    }
+
+    async function loadSystemStatus(notify = false) {
+      try {
+        const res = await fetch('/api/system/status');
+        const s = await res.json();
+        const powerText = s.undervoltage_now
+          ? '⚠️ 正在欠壓'
+          : (s.undervoltage_ever ? '⚡ 曾發生欠壓' : '✅ 供電正常');
+        const powerColor = s.undervoltage_now ? '#ef4444' : (s.undervoltage_ever ? '#f59e0b' : '#10b981');
+        const hdmiText = (s.hdmi_ports || []).length > 0
+          ? s.hdmi_ports.map(p => `${p.name}: ${p.status === 'connected' ? '已連接' : '未連接'}`).join(' / ')
+          : 'N/A';
+
+        document.getElementById('sysStatGrid').innerHTML = `
+          <div class="stat-box"><div class="stat-k">CPU 溫度</div><div class="stat-v">${s.cpu_temp_c !== null ? s.cpu_temp_c + '°C' : 'N/A'}</div></div>
+          <div class="stat-box"><div class="stat-k">CPU 時脈</div><div class="stat-v">${s.cpu_freq_mhz !== null ? s.cpu_freq_mhz + ' MHz' : 'N/A'}</div></div>
+          <div class="stat-box"><div class="stat-k">供電健康</div><div class="stat-v" style="color:${powerColor};">${powerText}</div></div>
+          <div class="stat-box"><div class="stat-k">可用記憶體</div><div class="stat-v">${s.mem_avail_mb !== null ? s.mem_avail_mb + ' / ' + s.mem_total_mb + ' MB' : 'N/A'}</div></div>
+          <div class="stat-box"><div class="stat-k">快取歌曲</div><div class="stat-v">${s.cache_files} 檔 (${s.cache_size_mb} MB)</div></div>
+          <div class="stat-box" style="grid-column:1 / -1;"><div class="stat-k">HDMI 狀態</div><div class="stat-v" style="font-size:0.84rem;">${escapeHtml(hdmiText)}</div></div>
+        `;
+        if (notify) showToast('🔄 已更新系統狀態');
+      } catch (e) {}
+    }
+
+    connectWS();
+    loadAudioDevices();
+    loadSystemStatus();
+  </script>
+</body>
+</html>

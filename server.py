@@ -556,7 +556,191 @@ async def api_info(request: Request):
         "port": port,
         "controller_url": f"http://{local_ip}:{port}/",
         "tv_url": f"http://{local_ip}:{port}/tv",
+        "settings_url": f"http://{local_ip}:{port}/settings",
     }
+
+
+def _wpctl_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    if os.name == "posix" and hasattr(os, "getuid"):
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    return env
+
+
+def list_pipewire_audio_devices() -> Dict:
+    """透過 PipeWire wpctl 列出 Raspberry Pi / Linux 的音訊輸出 (Sinks) 與麥克風輸入 (Sources)"""
+    if not shutil.which("wpctl"):
+        return {"supported": False, "sinks": [], "sources": []}
+    try:
+        out = subprocess.check_output(
+            ["wpctl", "status"],
+            env=_wpctl_env(),
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        return {"supported": False, "sinks": [], "sources": []}
+
+    sinks: List[Dict] = []
+    sources: List[Dict] = []
+    in_audio = False
+    section = None
+
+    for raw_line in out.splitlines():
+        line = raw_line.rstrip()
+        if line == "Audio":
+            in_audio = True
+            section = None
+            continue
+        if in_audio and line and not line.startswith(" ") and not line.startswith("├") and not line.startswith("└") and not line.startswith("│"):
+            break
+        if not in_audio:
+            continue
+
+        if "Sinks:" in line:
+            section = "sinks"
+            continue
+        if "Sources:" in line:
+            section = "sources"
+            continue
+        if "Filters:" in line or "Streams:" in line or "Devices:" in line:
+            section = None
+            continue
+
+        if section in ("sinks", "sources"):
+            m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:\s*([0-9.]+)(.*?)\])?$", line)
+            if not m:
+                continue
+            is_def = bool(m.group(1))
+            node_id = int(m.group(2))
+            name = m.group(3).strip()
+            vol_pct = int(round(float(m.group(4)) * 100)) if m.group(4) else 100
+            muted = "MUTED" in (m.group(5) or "").upper()
+            item = {
+                "id": node_id,
+                "name": name,
+                "volume": vol_pct,
+                "muted": muted,
+                "is_default": is_def,
+            }
+            if section == "sinks":
+                sinks.append(item)
+            else:
+                sources.append(item)
+
+    return {"supported": True, "sinks": sinks, "sources": sources}
+
+
+@app.get("/api/audio/devices")
+async def api_audio_devices():
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, list_pipewire_audio_devices)
+
+
+@app.post("/api/audio/device")
+async def api_audio_device_control(request: Request):
+    if not shutil.which("wpctl"):
+        raise HTTPException(status_code=400, detail="PipeWire wpctl not available")
+    body = await request.json()
+    node_id = int(body.get("id", 0))
+    act = str(body.get("action", ""))
+    if node_id <= 0:
+        raise HTTPException(status_code=400, detail="Invalid audio node id")
+
+    env = _wpctl_env()
+    try:
+        if act == "set_default":
+            subprocess.run(["wpctl", "set-default", str(node_id)], env=env, check=True, timeout=3)
+            subprocess.run(["wpctl", "set-mute", str(node_id), "0"], env=env, check=False, timeout=3)
+        elif act == "set_volume":
+            vol_pct = max(0, min(150, int(body.get("volume", 80))))
+            subprocess.run(["wpctl", "set-volume", str(node_id), f"{vol_pct / 100.0:.2f}"], env=env, check=True, timeout=3)
+        elif act == "toggle_mute":
+            subprocess.run(["wpctl", "set-mute", str(node_id), "toggle"], env=env, check=True, timeout=3)
+        else:
+            raise HTTPException(status_code=400, detail="Unknown action")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, list_pipewire_audio_devices)
+
+
+def get_system_status_sync() -> Dict:
+    info: Dict = {
+        "cpu_temp_c": None,
+        "cpu_freq_mhz": None,
+        "throttled_hex": None,
+        "undervoltage_now": False,
+        "undervoltage_ever": False,
+        "mem_total_mb": None,
+        "mem_avail_mb": None,
+        "hdmi_ports": [],
+        "cache_files": 0,
+        "cache_size_mb": 0.0,
+    }
+    try:
+        t_path = Path("/sys/class/thermal/thermal_zone0/temp")
+        if t_path.exists():
+            info["cpu_temp_c"] = round(int(t_path.read_text().strip()) / 1000.0, 1)
+    except Exception:
+        pass
+    try:
+        f_path = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+        if f_path.exists():
+            info["cpu_freq_mhz"] = int(int(f_path.read_text().strip()) / 1000)
+    except Exception:
+        pass
+    try:
+        if shutil.which("vcgencmd"):
+            out = subprocess.check_output(["vcgencmd", "get_throttled"], text=True, timeout=2).strip()
+            m = re.search(r"0x[0-9a-fA-F]+", out)
+            if m:
+                val = int(m.group(0), 16)
+                info["throttled_hex"] = m.group(0)
+                info["undervoltage_now"] = bool(val & 0x1)
+                info["undervoltage_ever"] = bool(val & 0x10000)
+    except Exception:
+        pass
+    try:
+        meminfo = Path("/proc/meminfo")
+        if meminfo.exists():
+            txt = meminfo.read_text()
+            mt = re.search(r"MemTotal:\s+(\d+)", txt)
+            ma = re.search(r"MemAvailable:\s+(\d+)", txt)
+            if mt:
+                info["mem_total_mb"] = int(int(mt.group(1)) / 1024)
+            if ma:
+                info["mem_avail_mb"] = int(int(ma.group(1)) / 1024)
+    except Exception:
+        pass
+    try:
+        drm_dir = Path("/sys/class/drm")
+        if drm_dir.exists():
+            for d in sorted(drm_dir.glob("card*-HDMI-*")):
+                st_file = d / "status"
+                if st_file.exists():
+                    info["hdmi_ports"].append(
+                        {"name": d.name.split("-", 1)[-1], "status": st_file.read_text().strip()}
+                    )
+    except Exception:
+        pass
+    try:
+        files = [f for f in CACHE_DIR.glob("*") if f.is_file()]
+        info["cache_files"] = len(files)
+        info["cache_size_mb"] = round(sum(f.stat().st_size for f in files) / (1024 * 1024), 1)
+    except Exception:
+        pass
+    return info
+
+
+@app.get("/api/system/status")
+async def api_system_status():
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, get_system_status_sync)
 
 
 @app.get("/api/search")
@@ -880,6 +1064,11 @@ async def serve_controller():
 @app.get("/tv", response_class=HTMLResponse)
 async def serve_tv():
     return FileResponse(str(BASE_DIR / "static" / "tv.html"))
+
+
+@app.get("/settings", response_class=HTMLResponse)
+async def serve_settings():
+    return FileResponse(str(BASE_DIR / "static" / "settings.html"))
 
 
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
