@@ -376,8 +376,36 @@ class LinuxMicMixer:
             else ""
         )
 
+        # Stage 1: 30 Hz High-Pass (blocks subsonic mic-drop/thump energy before limiter)
+        # Stage 2: Lookahead Limiter (or fallback gain ceiling)
+        # Stage 3: 16 kHz Low-Pass (rolls off ultrasonic square-wave harmonics to protect tweeters)
+        hpf_nodes = """                    {
+                        type   = builtin
+                        name   = hpf_l
+                        label  = bq_highpass
+                        control = { "Freq" = 30.0 "Q" = 0.707 }
+                    }
+                    {
+                        type   = builtin
+                        name   = hpf_r
+                        label  = bq_highpass
+                        control = { "Freq" = 30.0 "Q" = 0.707 }
+                    }"""
+        lpf_nodes = """                    {
+                        type   = builtin
+                        name   = lpf_l
+                        label  = bq_lowpass
+                        control = { "Freq" = 16000.0 "Q" = 0.707 }
+                    }
+                    {
+                        type   = builtin
+                        name   = lpf_r
+                        label  = bq_lowpass
+                        control = { "Freq" = 16000.0 "Q" = 0.707 }
+                    }"""
+
         if self._swh_limiter_so:
-            nodes_block = f"""                    {{
+            mid_nodes = f"""                    {{
                         type   = ladspa
                         name   = master_lim
                         plugin = "{self._swh_limiter_so}"
@@ -388,12 +416,14 @@ class LinuxMicMixer:
                             "Release time (s)" = 0.12
                         }}
                     }}"""
-            inputs_ports = '[ "master_lim:Input 1" "master_lim:Input 2" ]'
-            outputs_ports = '[ "master_lim:Output 1" "master_lim:Output 2" ]'
+            links_block = """                    { output = "hpf_l:Out" input = "master_lim:Input 1" }
+                    { output = "hpf_r:Out" input = "master_lim:Input 2" }
+                    { output = "master_lim:Output 1" input = "lpf_l:In" }
+                    { output = "master_lim:Output 2" input = "lpf_r:In" }"""
         else:
             # Fallback gain attenuation ceiling if swh-plugins is not installed
             linear_gain = round(10.0 ** (limit_db / 20.0), 4)
-            nodes_block = f"""                    {{
+            mid_nodes = f"""                    {{
                         type   = builtin
                         name   = gain_l
                         label  = gain
@@ -405,8 +435,14 @@ class LinuxMicMixer:
                         label  = gain
                         control = {{ "Gain" = {linear_gain} }}
                     }}"""
-            inputs_ports = '[ "gain_l:In" "gain_r:In" ]'
-            outputs_ports = '[ "gain_l:Out" "gain_r:Out" ]'
+            links_block = """                    { output = "hpf_l:Out" input = "gain_l:In" }
+                    { output = "hpf_r:Out" input = "gain_r:In" }
+                    { output = "gain_l:Out" input = "lpf_l:In" }
+                    { output = "gain_r:Out" input = "lpf_r:In" }"""
+
+        nodes_block = f"{hpf_nodes}\n{mid_nodes}\n{lpf_nodes}"
+        inputs_ports = '[ "hpf_l:In" "hpf_r:In" ]'
+        outputs_ports = '[ "lpf_l:Out" "lpf_r:Out" ]'
 
         conf = f"""context.properties = {{
     log.level = 1
@@ -428,11 +464,14 @@ context.modules = [
     {{ name = libpipewire-module-adapter }}
     {{ name = libpipewire-module-filter-chain
         args = {{
-            node.description = "Home KTV Master Limiter ({self._master_limiter_db} dB)"
+            node.description = "Home KTV Master Limiter ({self._master_limiter_db} dB + Speaker Guard)"
             media.name       = "Home KTV Master Limiter"
             filter.graph = {{
                 nodes = [
 {nodes_block}
+                ]
+                links = [
+{links_block}
                 ]
                 inputs  = {inputs_ports}
                 outputs = {outputs_ports}
