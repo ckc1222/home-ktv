@@ -281,6 +281,39 @@
       </div>
     </div>
 
+    <!-- 1.5 即時聲音波形監看（示波器） -->
+    <div class="card" style="border-color:rgba(56,189,248,0.4);">
+      <div class="card-head">
+        <h2>📈 即時聲音波形監看（示波器）</h2>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <button class="btn accent" id="waveToggleBtn" onclick="toggleWaveform()">▶️ 開啟即時波形</button>
+          <button class="btn" id="waveSaveBtn" onclick="saveWaveformPng()" style="display:none;">💾 存成 PNG</button>
+        </div>
+      </div>
+      <p class="sub-desc">
+        可即時觀察送往 HDMI／耳機的<strong>最終保護後波形</strong>（含 30Hz HPF → -3dB Limiter → 16kHz LPF），或切換看<strong>麥克風原始輸入</strong>檢查是否前端削波變方波。預設關閉，開啟才消耗極少 CPU（&lt;1%）。
+      </p>
+
+      <div class="row-between" style="margin-bottom:10px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn" id="waveSrcOutBtn" onclick="setWaveSource('output')" style="background:rgba(16,185,129,0.28); border-color:#10b981;">🔊 最終輸出（保護後）</button>
+          <button class="btn" id="waveSrcMicBtn" onclick="setWaveSource('mic')">🎙️ 麥克風原始輸入</button>
+        </div>
+        <div style="display:flex; gap:10px; font-size:0.8rem; font-family:ui-monospace,monospace;">
+          <span>Peak: <strong id="wavePeakDb">-- dB</strong></span>
+          <span>RMS: <strong id="waveRmsDb">-- dB</strong></span>
+          <span id="waveStatusBadge" style="color:var(--muted);">⚪ 未開啟</span>
+        </div>
+      </div>
+
+      <div style="background:#080a12; border:1px solid rgba(255,255,255,0.12); border-radius:12px; padding:8px;">
+        <canvas id="waveCanvas" style="width:100%; height:140px; display:block;"></canvas>
+      </div>
+      <div id="waveHint" style="font-size:0.75rem; color:var(--muted); margin-top:6px;">
+        黃色虛線＝目前 Limiter 上限（例如 -3 dB）；按「▶️ 開啟即時波形」開始即時繪製。
+      </div>
+    </div>
+
     <!-- 2. 進階 KTV 混音與劇院保護設定 -->
     <div class="card" style="border-color:rgba(255,46,147,0.4);">
       <div class="card-head">
@@ -652,6 +685,231 @@
     connectWS();
     loadAudioDevices();
     loadSystemStatus();
+
+    // ---- 即時波形示波器 (/ws/waveform) ----
+    let waveWs = null;
+    let waveRunning = false;
+    let waveSource = 'output';
+    let lastWaveData = null;
+
+    function setWaveSource(src) {
+      waveSource = src;
+      document.getElementById('waveSrcOutBtn').style.background = src === 'output' ? 'rgba(16,185,129,0.28)' : '';
+      document.getElementById('waveSrcOutBtn').style.borderColor = src === 'output' ? '#10b981' : '';
+      document.getElementById('waveSrcMicBtn').style.background = src === 'mic' ? 'rgba(255,46,147,0.32)' : '';
+      document.getElementById('waveSrcMicBtn').style.borderColor = src === 'mic' ? '#ff2e93' : '';
+      if (waveRunning) {
+        stopWaveform();
+        startWaveform();
+      } else {
+        drawEmptyWaveCanvas();
+      }
+    }
+
+    function toggleWaveform() {
+      if (waveRunning) {
+        stopWaveform();
+      } else {
+        startWaveform();
+      }
+    }
+
+    function startWaveform() {
+      if (waveWs) {
+        try { waveWs.close(); } catch (e) {}
+      }
+      waveRunning = true;
+      const btn = document.getElementById('waveToggleBtn');
+      btn.textContent = '⏹️ 停止監看';
+      btn.className = 'btn success';
+      document.getElementById('waveSaveBtn').style.display = 'inline-block';
+      document.getElementById('waveStatusBadge').textContent = '🟡 連線中...';
+      document.getElementById('waveStatusBadge').style.color = '#f59e0b';
+
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      waveWs = new WebSocket(`${proto}//${location.host}/ws/waveform?source=${encodeURIComponent(waveSource)}`);
+      waveWs.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'waveform') {
+          lastWaveData = msg;
+          renderWaveformFrame(msg);
+        } else if (msg.type === 'error') {
+          showToast(msg.message || '波形串流錯誤');
+          stopWaveform();
+        }
+      };
+      waveWs.onclose = () => {
+        if (waveRunning) {
+          stopWaveform();
+        }
+      };
+    }
+
+    function stopWaveform() {
+      waveRunning = false;
+      if (waveWs) {
+        try { waveWs.close(); } catch (e) {}
+        waveWs = null;
+      }
+      const btn = document.getElementById('waveToggleBtn');
+      btn.textContent = '▶️ 開啟即時波形';
+      btn.className = 'btn accent';
+      document.getElementById('waveStatusBadge').textContent = '⚪ 已停止';
+      document.getElementById('waveStatusBadge').style.color = 'var(--muted)';
+    }
+
+    function drawEmptyWaveCanvas() {
+      const canvas = document.getElementById('waveCanvas');
+      if (!canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 320;
+      const h = 140;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = '#080a12';
+      ctx.fillRect(0, 0, w, h);
+
+      const mid = h / 2;
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath();
+      ctx.moveTo(0, mid);
+      ctx.lineTo(w, mid);
+      ctx.stroke();
+
+      const limDb = roomState.master_limiter_db ?? -3;
+      const limLinear = Math.pow(10, limDb / 20);
+      const amp = h * 0.44;
+      const limY = limLinear * amp;
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = 'rgba(245,158,11,0.55)';
+      ctx.beginPath();
+      ctx.moveTo(0, mid - limY);
+      ctx.lineTo(w, mid - limY);
+      ctx.moveTo(0, mid + limY);
+      ctx.lineTo(w, mid + limY);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(245,158,11,0.85)';
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillText(`Limiter ${limDb} dB`, 6, Math.max(12, mid - limY - 4));
+    }
+
+    function renderWaveformFrame(msg) {
+      const canvas = document.getElementById('waveCanvas');
+      if (!canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 320;
+      const h = 140;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#080a12';
+      ctx.fillRect(0, 0, w, h);
+
+      const mid = h / 2;
+      const amp = h * 0.44;
+
+      // Grid & 0 dB rails
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, mid); ctx.lineTo(w, mid);
+      ctx.moveTo(0, mid - amp); ctx.lineTo(w, mid - amp);
+      ctx.moveTo(0, mid + amp); ctx.lineTo(w, mid + amp);
+      ctx.stroke();
+
+      // Limiter ceiling lines
+      const limDb = msg.limit_db ?? -3;
+      const limLinear = Math.pow(10, limDb / 20);
+      const limY = limLinear * amp;
+      if (msg.limiter_enabled !== false) {
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = 'rgba(245,158,11,0.75)';
+        ctx.beginPath();
+        ctx.moveTo(0, mid - limY); ctx.lineTo(w, mid - limY);
+        ctx.moveTo(0, mid + limY); ctx.lineTo(w, mid + limY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Peak & status badge
+      const peakDb = msg.peak_db ?? -120;
+      const rmsDb = msg.rms_db ?? -120;
+      document.getElementById('wavePeakDb').textContent = peakDb <= -90 ? '-∞ dB' : `${peakDb.toFixed(1)} dB`;
+      document.getElementById('waveRmsDb').textContent = rmsDb <= -90 ? '-∞ dB' : `${rmsDb.toFixed(1)} dB`;
+
+      const badge = document.getElementById('waveStatusBadge');
+      let strokeColor = '#10b981';
+      if (peakDb >= -0.5) {
+        strokeColor = '#ef4444';
+        badge.textContent = '🔴 逼近 0 dB 削波';
+        badge.style.color = '#ef4444';
+      } else if (peakDb >= limDb - 0.8) {
+        strokeColor = '#f59e0b';
+        badge.textContent = '🟡 Limiter 壓制中';
+        badge.style.color = '#f59e0b';
+      } else if (peakDb <= -60) {
+        strokeColor = '#38bdf8';
+        badge.textContent = '🟢 靜音待命';
+        badge.style.color = '#38bdf8';
+      } else {
+        strokeColor = '#10b981';
+        badge.textContent = '🟢 波形正常';
+        badge.style.color = '#10b981';
+      }
+
+      // Draw waveform trace
+      const samples = msg.samples || [];
+      if (samples.length > 1) {
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < samples.length; i++) {
+          const x = (i / (samples.length - 1)) * w;
+          const y = mid - Math.max(-1, Math.min(1, samples[i])) * amp;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      // Labels
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillText('0 dB', 6, Math.max(11, mid - amp + 11));
+      if (msg.limiter_enabled !== false) {
+        ctx.fillStyle = 'rgba(245,158,11,0.9)';
+        ctx.fillText(`Limiter ${limDb} dB`, 6, Math.max(22, mid - limY - 3));
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fillText(msg.source === 'mic' ? 'MIC RAW' : 'MASTER OUT', w - 76, 13);
+    }
+
+    function saveWaveformPng() {
+      const canvas = document.getElementById('waveCanvas');
+      if (!canvas) return;
+      const link = document.createElement('a');
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      link.download = `home-ktv-waveform-${waveSource}-${ts}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      showToast('💾 已儲存波形截圖 PNG');
+    }
+
+    window.addEventListener('beforeunload', stopWaveform);
+    window.addEventListener('resize', () => {
+      if (lastWaveData && waveRunning) renderWaveformFrame(lastWaveData);
+      else drawEmptyWaveCanvas();
+    });
+    drawEmptyWaveCanvas();
   </script>
 </body>
 </html>

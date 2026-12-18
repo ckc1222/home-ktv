@@ -763,6 +763,102 @@ async def api_system_status():
     return await loop.run_in_executor(None, get_system_status_sync)
 
 
+@app.websocket("/ws/waveform")
+async def waveform_websocket(ws: WebSocket, source: str = "output"):
+    """即時串流 PipeWire 最終輸出或麥克風原始輸入的音訊波形（僅在開啟監看時啟動 parec，關閉即釋放 0% CPU）"""
+    await ws.accept()
+    if not shutil.which("parec"):
+        await ws.send_json(
+            {
+                "type": "error",
+                "message": "此主機未安裝 parec (pulseaudio-utils)，即時波形監看僅支援 Raspberry Pi / Linux。",
+            }
+        )
+        await ws.close()
+        return
+
+    import array
+    import math
+
+    target_dev = "@DEFAULT_SOURCE@" if source == "mic" else "@DEFAULT_MONITOR@"
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "parec",
+            "--format=s16le",
+            "--channels=1",
+            "--rate=16000",
+            "--latency-msec=40",
+            "-d",
+            target_dev,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=_wpctl_env(),
+        )
+        # 800 samples @ 16kHz = 50 ms per frame (~20 fps), 2 bytes per int16 sample
+        chunk_bytes = 800 * 2
+        points = 160
+        stride = 800 // points  # 5 samples per visual point
+
+        while True:
+            if not proc.stdout:
+                break
+            raw = await proc.stdout.readexactly(chunk_bytes)
+            arr = array.array("h")
+            arr.frombytes(raw)
+
+            peak = 0.0
+            sum_sq = 0.0
+            for v in arr:
+                fv = v / 32768.0
+                av = abs(fv)
+                if av > peak:
+                    peak = av
+                sum_sq += fv * fv
+
+            rms = math.sqrt(sum_sq / len(arr)) if arr else 0.0
+            peak_db = round(20.0 * math.log10(max(peak, 1e-6)), 1)
+            rms_db = round(20.0 * math.log10(max(rms, 1e-6)), 1)
+
+            # Peak-preserving downsample so sharp transients / square edges remain visible
+            wave = []
+            for i in range(0, len(arr), stride):
+                seg = arr[i : i + stride]
+                mx = max(seg)
+                mn = min(seg)
+                chosen = mx if abs(mx) >= abs(mn) else mn
+                wave.append(round(chosen / 32768.0, 3))
+
+            await ws.send_json(
+                {
+                    "type": "waveform",
+                    "source": source,
+                    "samples": wave,
+                    "peak_db": peak_db,
+                    "rms_db": rms_db,
+                    "limit_db": room.master_limiter_db,
+                    "limiter_enabled": room.master_limiter_enabled,
+                }
+            )
+    except (WebSocketDisconnect, asyncio.IncompleteReadError):
+        pass
+    except Exception as e:
+        try:
+            await ws.send_json({"type": "error", "message": f"波形擷取中斷：{e}"})
+        except Exception:
+            pass
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
 @app.get("/api/search")
 async def api_search(q: str, ktv_mode: bool = True):
     if not q.strip():
