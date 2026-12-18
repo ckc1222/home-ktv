@@ -239,8 +239,12 @@ def download_video_sync(video_id: str) -> bool:
         "--no-playlist",
         "--sleep-interval",
         "0",
+        "--extractor-args",
+        "youtube:player_client=android_vr,default",
         "-f",
-        "18/best[ext=mp4][acodec!=none][vcodec!=none]/best[ext=mp4]",
+        "bestvideo[vcodec^=avc1][height<=1080][fps<=60]+bestaudio[ext=m4a]/bestvideo[vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/18/best[ext=mp4]",
+        "--merge-output-format",
+        "mp4",
         "-o",
         str(temp_target),
         f"https://www.youtube.com/watch?v={video_id}",
@@ -399,15 +403,25 @@ def run_ai_vocal_removal_sync(video_id: str) -> bool:
     return False
 
 
-async def ensure_cached_async(video_id: str):
+_download_semaphore = asyncio.Semaphore(1)
+
+
+async def ensure_cached_async(video_id: str, delay_sec: float = 0.0):
     if not video_id or is_video_cached(video_id):
         return
     if video_id in downloading_tasks and not downloading_tasks[video_id].done():
         return
 
     async def _worker():
-        loop = asyncio.get_event_loop()
-        ok = await loop.run_in_executor(None, download_video_sync, video_id)
+        if delay_sec > 0:
+            await asyncio.sleep(delay_sec)
+        if is_video_cached(video_id):
+            return
+        async with _download_semaphore:
+            if is_video_cached(video_id):
+                return
+            loop = asyncio.get_event_loop()
+            ok = await loop.run_in_executor(None, download_video_sync, video_id)
         if ok:
             print(f"[yt-dlp cache] Ready: {video_id}.mp4")
             await broadcast_state()
@@ -620,19 +634,21 @@ async def websocket_endpoint(ws: WebSocket):
                 song = msg.get("song", {})
                 priority = msg.get("priority", False)
                 vid = song.get("video_id", "")
+                started_now = False
                 if room.current_song is None:
                     room.current_song = song
                     room.is_playing = True
                     room.vocal_cut = False
                     room.vocal_level = 100
                     room.pitch_semitones = 0
+                    started_now = True
                 else:
                     if priority:
                         room.queue.insert(0, song)
                     else:
                         room.queue.append(song)
 
-                await ensure_cached_async(vid)
+                await ensure_cached_async(vid, delay_sec=12.0 if started_now else 0.0)
                 await broadcast_state()
                 await broadcast(
                     {
@@ -648,7 +664,9 @@ async def websocket_endpoint(ws: WebSocket):
                     room.vocal_cut = False
                     room.vocal_level = 100
                     room.pitch_semitones = 0
-                    await ensure_cached_async(room.current_song.get("video_id", ""))
+                    await ensure_cached_async(room.current_song.get("video_id", ""), delay_sec=12.0)
+                    if room.queue:
+                        await ensure_cached_async(room.queue[0].get("video_id", ""), delay_sec=15.0)
                 else:
                     room.current_song = None
                 await broadcast_state()
