@@ -145,6 +145,28 @@
       font-weight: 700;
       cursor: pointer;
     }
+    .pitch-btn:active { transform: scale(0.95); }
+    .vol-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 4px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .vol-slider {
+      flex: 1;
+      min-width: 70px;
+      accent-color: #10b981;
+      cursor: pointer;
+    }
+    .vol-val {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #10b981;
+      width: 38px;
+      text-align: right;
+      flex-shrink: 0;
+    }
     .tabs {
       display: flex;
       gap: 8px;
@@ -372,6 +394,14 @@
           <button class="pitch-btn" onclick="sendAction({action:'set_pitch', delta:0})">原調</button>
           <button class="pitch-btn" onclick="sendAction({action:'set_pitch', delta:1})">♯ 升 Key (+1)</button>
         </div>
+      </div>
+
+      <div class="vol-row">
+        <button class="pitch-btn" id="quickMuteBtn" onclick="toggleQuickMute()" title="靜音 / 取消靜音">🔊</button>
+        <button class="pitch-btn" onclick="stepQuickVolume(-10)">🔉 -</button>
+        <input type="range" class="vol-slider" id="quickVolSlider" min="0" max="100" value="85" oninput="onQuickVolumeInput(this.value)" onchange="setQuickVolume(this.value)" />
+        <button class="pitch-btn" onclick="stepQuickVolume(10)">🔊 +</button>
+        <span class="vol-val" id="quickVolVal">85%</span>
       </div>
     </div>
   </header>
@@ -632,6 +662,10 @@
       document.getElementById('pitchDisplay').textContent =
         `🎼 升降調：${p === 0 ? '原調 (0)' : (p > 0 ? '+' + p : p) + ' 半音'}`;
 
+      // 同步頂部快捷音量列
+      const vol = roomState.volume ?? 85;
+      syncQuickVolumeUI(vol);
+
       // 同步遠端麥克風調音台狀態
       const rBtn = document.getElementById('remoteMicBtn');
       if (rBtn) {
@@ -673,6 +707,64 @@
       }
 
       renderQueue();
+    }
+
+    let lastNonZeroVolume = 85;
+    let quickVolTimer = null;
+
+    function syncQuickVolumeUI(vol) {
+      const v = Math.max(0, Math.min(100, parseInt(vol, 10) || 0));
+      if (v > 0) lastNonZeroVolume = v;
+      const slider = document.getElementById('quickVolSlider');
+      const valEl = document.getElementById('quickVolVal');
+      const muteBtn = document.getElementById('quickMuteBtn');
+      if (slider) slider.value = v;
+      if (valEl) valEl.textContent = `${v}%`;
+      if (muteBtn) {
+        muteBtn.textContent = v === 0 ? '🔇' : (v < 40 ? '🔉' : '🔊');
+        muteBtn.style.background = v === 0 ? 'rgba(239,68,68,0.35)' : 'rgba(255,255,255,0.07)';
+        muteBtn.style.borderColor = v === 0 ? '#ef4444' : 'var(--border)';
+      }
+      const partySlider = document.getElementById('ctrlMusicVol');
+      const partyVal = document.getElementById('ctrlMusicVolVal');
+      if (partySlider) partySlider.value = v;
+      if (partyVal) partyVal.textContent = `${v}%`;
+    }
+
+    function onQuickVolumeInput(val) {
+      const v = Math.max(0, Math.min(100, parseInt(val, 10) || 0));
+      syncQuickVolumeUI(v);
+      clearTimeout(quickVolTimer);
+      quickVolTimer = setTimeout(() => {
+        sendAction({ action: 'update_mic', volume: v });
+      }, 80);
+    }
+
+    function setQuickVolume(val) {
+      clearTimeout(quickVolTimer);
+      const v = Math.max(0, Math.min(100, parseInt(val, 10) || 0));
+      syncQuickVolumeUI(v);
+      sendAction({ action: 'update_mic', volume: v });
+    }
+
+    function stepQuickVolume(delta) {
+      const cur = roomState.volume ?? parseInt(document.getElementById('quickVolSlider')?.value || '85', 10);
+      const next = Math.max(0, Math.min(100, cur + delta));
+      setQuickVolume(next);
+      showToast(next === 0 ? '🔇 已靜音 (0%)' : `🔊 音量：${next}%`);
+    }
+
+    function toggleQuickMute() {
+      const cur = roomState.volume ?? parseInt(document.getElementById('quickVolSlider')?.value || '85', 10);
+      if (cur > 0) {
+        lastNonZeroVolume = cur;
+        setQuickVolume(0);
+        showToast('🔇 已靜音');
+      } else {
+        const restore = lastNonZeroVolume > 0 ? lastNonZeroVolume : 85;
+        setQuickVolume(restore);
+        showToast(`🔊 取消靜音（${restore}%）`);
+      }
     }
 
     function toggleRemoteMic() {
