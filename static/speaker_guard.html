@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🛡️ Home KTV 三層總輸出喇叭保護管線圖解</title>
+  <style>
+    :root {
+      --bg: #0b0d14;
+      --card: #151926;
+      --border: rgba(255, 255, 255, 0.1);
+      --fg: #f3f5fa;
+      --muted: #8b95b0;
+      --accent: #ff2e93;
+      --cyan: #00e5ff;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Heiti TC", "Noto Sans TC", sans-serif;
+      background: radial-gradient(circle at top right, #1f1135 0%, var(--bg) 55%);
+      color: var(--fg);
+      min-height: 100vh;
+      padding: 20px 16px 40px;
+    }
+    .wrap {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .title {
+      font-size: 1.25rem;
+      font-weight: 800;
+      background: linear-gradient(90deg, var(--cyan), var(--accent));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .subtitle {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .nav-link {
+      text-decoration: none;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--cyan);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      background: rgba(0, 229, 255, 0.08);
+      padding: 6px 14px;
+      border-radius: 999px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .sc-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .sc-btn {
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      cursor: pointer;
+      transition: transform 0.1s, background 0.15s, border-color 0.15s;
+    }
+    .sc-btn:active { transform: scale(0.96); }
+    .sc-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 760px) {
+      .pipeline { grid-template-columns: 1fr; }
+    }
+    .stage {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .stage.active {
+      border-color: var(--amber);
+      box-shadow: 0 0 0 1px var(--amber), 0 0 20px rgba(245, 158, 11, 0.2);
+    }
+    .stage-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .stage-tag {
+      font-size: 0.78rem;
+      font-weight: 800;
+    }
+    .badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      color: var(--muted);
+    }
+    .badge.hit {
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--amber);
+    }
+    .stage-name {
+      font-size: 0.94rem;
+      font-weight: 800;
+      line-height: 1.35;
+    }
+    .stage-desc {
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .stage-mono {
+      font-size: 0.74rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--muted);
+    }
+    .wave-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 680px) {
+      .wave-grid { grid-template-columns: 1fr; }
+    }
+    .wave-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+    }
+    .wave-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      margin-bottom: 8px;
+      gap: 8px;
+    }
+    canvas {
+      width: 100%;
+      height: 110px;
+      display: block;
+      background: #080a12;
+      border-radius: 8px;
+    }
+    .caption {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 0.86rem;
+      line-height: 1.6;
+      color: var(--fg);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <div class="title">🛡️ Home KTV 三層總輸出喇叭保護管線</div>
+        <div class="subtitle">PipeWire 原生零延遲 DSP（<code>home_ktv_master_limiter</code>，48 kHz 雙聲道）：30 Hz HPF → -3 dB Lookahead Limiter → 16 kHz LPF</div>
+      </div>
+      <a href="/settings" class="nav-link">⚙️ 返回系統設定台</a>
+    </div>
+
+    <div class="toolbar">
+      <div style="font-size:0.84rem; color:var(--muted); font-weight:700;">點選模擬情境觀察攔截層級與波形：</div>
+      <div class="sc-btns">
+        <button data-mode="normal" class="sc-btn">🎵 正常演唱</button>
+        <button data-mode="thump" class="sc-btn">💥 拍麥／掉麥 (&lt;30Hz)</button>
+        <button data-mode="peak" class="sc-btn active">📢 尖叫／嘯叫衝頂</button>
+        <button data-mode="square" class="sc-btn">⚡ 前端過載方波</button>
+      </div>
+    </div>
+
+    <div class="pipeline">
+      <div class="stage">
+        <div class="stage-tag" style="color:var(--muted);">輸入總線 (48kHz)</div>
+        <div class="stage-name">🎵 mpv 伴奏<br/>🎙️ 麥克風人聲</div>
+        <div class="stage-mono">FL / FR 雙聲道</div>
+      </div>
+
+      <div id="card-hpf" class="stage">
+        <div class="stage-top">
+          <span class="stage-tag" style="color:#38bdf8;">第 1 層 HPF</span>
+          <span id="badge-hpf" class="badge">待命</span>
+        </div>
+        <div class="stage-name">30 Hz 高通濾波</div>
+        <div class="stage-desc">濾除拍麥／掉麥超低頻直流衝擊，避免低音單體撞底或誤觸 Limiter</div>
+        <div class="stage-mono">bq_highpass Q=0.707</div>
+      </div>
+
+      <div id="card-lim" class="stage">
+        <div class="stage-top">
+          <span class="stage-tag" style="color:var(--amber);">第 2 層 Limiter</span>
+          <span id="badge-lim" class="badge">待命</span>
+        </div>
+        <div class="stage-name">-3 dB 前瞻限幅</div>
+        <div class="stage-desc">提前數毫秒平滑壓低尖叫與嘯叫峰值，維持圓滑波形不削成方波</div>
+        <div class="stage-mono">fastLookaheadLimiter</div>
+      </div>
+
+      <div id="card-lpf" class="stage">
+        <div class="stage-top">
+          <span class="stage-tag" style="color:var(--cyan);">第 3 層 LPF</span>
+          <span id="badge-lpf" class="badge">待命</span>
+        </div>
+        <div class="stage-name">16 kHz 低通濾波</div>
+        <div class="stage-desc">磨圓超高頻方波諧波毛邊，防止過載高頻能量燒毀高音單體</div>
+        <div class="stage-mono">bq_lowpass Q=0.707</div>
+      </div>
+
+      <div class="stage">
+        <div class="stage-tag" style="color:var(--green);">安全輸出</div>
+        <div class="stage-name">📺 HDMI / USB<br/>🔊 Onkyo 擴大機</div>
+        <div class="stage-desc">搭配 Onkyo <code>Maximum Volume</code> 硬體鎖構成雙層保險</div>
+      </div>
+    </div>
+
+    <div class="wave-grid">
+      <div class="wave-card">
+        <div class="wave-head">
+          <span style="color:var(--muted); font-weight:700;">進入管線前 (Input)</span>
+          <span id="inTag" class="stage-mono"></span>
+        </div>
+        <canvas id="cvIn" height="110"></canvas>
+      </div>
+      <div class="wave-card">
+        <div class="wave-head">
+          <span style="color:var(--green); font-weight:700;">經過 3 層保護後 (Output)</span>
+          <span id="outTag" class="stage-mono" style="color:var(--green);"></span>
+        </div>
+        <canvas id="cvOut" height="110"></canvas>
+      </div>
+    </div>
+
+    <div id="caption" class="caption"></div>
+  </div>
+
+  <script>
+    const SCENARIOS = {
+      normal: {
+        active: [],
+        inTag: '正常動態 (-9 dB)',
+        outTag: '原汁原味直通',
+        caption: '🎵 正常演唱：訊號落在 30 Hz～16 kHz 且低於 -3 dB，三層保護皆呈現「零音染透明直通」，完全不影響音質與延遲。'
+      },
+      thump: {
+        active: ['hpf', 'lim'],
+        inTag: '含 <30Hz 直流大偏移',
+        outTag: '超低頻已歸零',
+        caption: '💥 拍麥／掉麥：第 1 層 30 Hz HPF 搶先攔截巨大的超低頻位移，保護中低音單體不撞底，也讓第 2 層 Limiter 不被誤觸發。'
+      },
+      peak: {
+        active: ['lim'],
+        inTag: '衝破 0 dBFS 爆音',
+        outTag: '平滑壓在 -3 dB',
+        caption: '📢 尖叫／嘯叫衝頂：第 2 層 Lookahead Limiter 提前數毫秒平滑縮小振幅，保持圓滑正弦波形而不硬削成方波。'
+      },
+      square: {
+        active: ['lim', 'lpf'],
+        inTag: '前端 ADC 已切平變方波',
+        outTag: '限幅 + 磨圓高頻尖角',
+        caption: '⚡ 前端過載方波：即使 USB 麥克風前端 ADC 已被吼成方波，第 2 層壓住峰值後，第 3 層 16 kHz LPF 會濾掉最傷高音單體的超高頻方波諧波。'
+      }
+    };
+
+    let currentMode = 'peak';
+
+    function updateUI() {
+      const sc = SCENARIOS[currentMode];
+      document.querySelectorAll('.sc-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mode === currentMode);
+      });
+      ['hpf', 'lim', 'lpf'].forEach((id) => {
+        const card = document.getElementById('card-' + id);
+        const badge = document.getElementById('badge-' + id);
+        const hit = sc.active.includes(id);
+        card.classList.toggle('active', hit);
+        badge.classList.toggle('hit', hit);
+        badge.textContent = hit ? '⚡ 攔截中' : '待命';
+      });
+      document.getElementById('inTag').textContent = sc.inTag;
+      document.getElementById('outTag').textContent = sc.outTag;
+      document.getElementById('caption').textContent = sc.caption;
+      drawCanvases();
+    }
+
+    function drawWave(canvas, fn, isOutput) {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 320;
+      const h = 110;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = '#080a12';
+      ctx.fillRect(0, 0, w, h);
+
+      const mid = h / 2;
+      const amp = h * 0.42;
+      const limY = amp * 0.707;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, mid); ctx.lineTo(w, mid);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = 'rgba(245,158,11,0.75)';
+      ctx.beginPath();
+      ctx.moveTo(0, mid - limY); ctx.lineTo(w, mid - limY);
+      ctx.moveTo(0, mid + limY); ctx.lineTo(w, mid + limY);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(245,158,11,0.9)';
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillText('-3 dB Limiter', 6, Math.max(12, mid - limY - 4));
+
+      ctx.strokeStyle = isOutput ? '#10b981' : (currentMode === 'normal' ? '#38bdf8' : '#ef4444');
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      const samples = 260;
+      for (let i = 0; i <= samples; i++) {
+        const t = i / samples;
+        const x = t * w;
+        const yVal = Math.max(-1.05, Math.min(1.05, fn(t)));
+        const y = mid - yVal * amp;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    function drawCanvases() {
+      const inFn = (t) => {
+        const base = 0.42 * Math.sin(t * Math.PI * 10) + 0.14 * Math.sin(t * Math.PI * 22);
+        if (currentMode === 'normal') return base;
+        if (currentMode === 'thump') {
+          const bump = 0.85 * Math.exp(-Math.pow((t - 0.35) / 0.11, 2)) - 0.65 * Math.exp(-Math.pow((t - 0.56) / 0.12, 2));
+          return bump + base * 0.65;
+        }
+        if (currentMode === 'peak') {
+          const env = 1 + 1.45 * Math.exp(-Math.pow((t - 0.5) / 0.16, 2));
+          return Math.max(-1.02, Math.min(1.02, base * env * 1.4));
+        }
+        return Math.max(-0.98, Math.min(0.98, Math.sin(t * Math.PI * 10) * 2.4));
+      };
+
+      const outFn = (t) => {
+        const base = 0.42 * Math.sin(t * Math.PI * 10) + 0.14 * Math.sin(t * Math.PI * 22);
+        if (currentMode === 'normal') return base;
+        if (currentMode === 'thump') {
+          const tinyResidue = 0.08 * Math.exp(-Math.pow((t - 0.35) / 0.05, 2));
+          return Math.max(-0.7, Math.min(0.7, base * 0.65 + tinyResidue));
+        }
+        if (currentMode === 'peak') {
+          const env = 1 + 1.45 * Math.exp(-Math.pow((t - 0.5) / 0.16, 2));
+          const raw = base * env * 1.4;
+          const gain = Math.min(1, 0.70 / (0.68 * env * 1.4));
+          return raw * gain;
+        }
+        const fundamental = 0.66 * Math.sin(t * Math.PI * 10);
+        const third = 0.12 * Math.sin(t * Math.PI * 30);
+        return Math.max(-0.70, Math.min(0.70, fundamental + third));
+      };
+
+      drawWave(document.getElementById('cvIn'), inFn, false);
+      drawWave(document.getElementById('cvOut'), outFn, true);
+    }
+
+    document.querySelectorAll('.sc-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentMode = btn.dataset.mode;
+        updateUI();
+      });
+    });
+    window.addEventListener('resize', drawCanvases);
+    updateUI();
+  </script>
+</body>
+</html>
