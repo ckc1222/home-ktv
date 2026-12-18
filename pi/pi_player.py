@@ -281,7 +281,6 @@ class MpvIPC:
             "--hwdec-codecs=h264,hevc",
             "--vd-lavc-dr=no",
             "--ytdl=yes",
-            "--ytdl-raw-options-append=extractor-args=youtube:player_client=android_vr",
             "--ytdl-format=bestvideo[vcodec^=avc1][height<=1080][fps<=60]+bestaudio[ext=m4a]/bestvideo[vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/18/best[vcodec^=avc1]/best[height<=720]",
             "--demuxer-readahead-secs=5",
             f"--input-ipc-server={self.socket_path}",
@@ -822,8 +821,12 @@ class HomeKTVPiPlayer:
 
         song_changed = vid != self.current_video_id
         # Avoid interrupting smooth YouTube playback just because MP4 cache finished,
-        # UNLESS we need AI dual-track or song changed.
-        need_reload = song_changed or (
+        # UNLESS we need AI dual-track, song changed, or mpv went idle (e.g. YouTube stream failed).
+        mpv_is_idle = False
+        if not song_changed and target_mode == "cached" and self.current_mode == "youtube":
+            mpv_is_idle = bool(await self.mpv.get_property("idle-active", False))
+
+        need_reload = song_changed or mpv_is_idle or (
             target_mode == "ai_dual" and self.current_mode != "ai_dual"
         ) or (
             self.current_mode == "ai_dual" and target_mode != "ai_dual" and vocal_level == 100 and not ai_cached
