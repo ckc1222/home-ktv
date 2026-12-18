@@ -72,6 +72,13 @@ def get_demucs_model():
         _demucs_device = "cuda"
     else:
         _demucs_device = "cpu"
+        # 在無 GPU 的 Raspberry Pi / CPU 上限制最多使用 2 執行緒，保留 2 核心給 mpv 與低延遲麥克風混音
+        cpu_threads = min(2, os.cpu_count() or 2)
+        torch.set_num_threads(cpu_threads)
+        try:
+            torch.set_num_interop_threads(1)
+        except Exception:
+            pass
 
     model = get_model("htdemucs")
     model.to(_demucs_device)
@@ -318,13 +325,18 @@ def run_ai_vocal_removal_sync(video_id: str) -> bool:
         wav_norm = (wav - mean_val) / std_val
 
         with torch.no_grad():
-            sources = apply_model(
-                model,
-                wav_norm[None],
+            apply_kwargs = dict(
                 device=device,
                 shifts=0,
                 split=True,
                 overlap=0.1,
+            )
+            if device == "cpu":
+                apply_kwargs["segment"] = 6
+            sources = apply_model(
+                model,
+                wav_norm[None],
+                **apply_kwargs,
             )[0]
             sources = sources * std_val + mean_val
 
@@ -333,6 +345,9 @@ def run_ai_vocal_removal_sync(video_id: str) -> bool:
         vocal_audio = sources[3].cpu().numpy().T
         sf.write(str(temp_inst_wav), inst_audio, sr)
         sf.write(str(temp_vocal_wav), vocal_audio, sr)
+        del sources, inst_audio, vocal_audio, wav, wav_norm, audio
+        import gc
+        gc.collect()
 
         # 3. 將純伴奏音軌與原影片無損合成 (-c:v copy 只需 0.3 秒)
         subprocess.run(
@@ -435,6 +450,9 @@ async def ensure_cached_async(video_id: str, delay_sec: float = 0.0):
     downloading_tasks[video_id] = asyncio.create_task(_worker())
 
 
+_ai_semaphore = asyncio.Semaphore(1)
+
+
 async def ensure_ai_inst_async(video_id: str):
     """在背景啟動 Demucs AI 去人聲任務，完成後即時通知電視端無縫切換為純伴奏"""
     if not video_id:
@@ -447,37 +465,39 @@ async def ensure_ai_inst_async(video_id: str):
         return
 
     async def _ai_worker():
-        room.ai_processing_vid = video_id
-        await broadcast_state()
-        await broadcast(
-            {
-                "type": "toast",
-                "text": "🤖 Apple M4 AI 正在深度分離純伴奏（約需 25 秒，完成後自動切換）...",
-            }
-        )
-        loop = asyncio.get_event_loop()
-        ok = await loop.run_in_executor(None, run_ai_vocal_removal_sync, video_id)
-        if room.ai_processing_vid == video_id:
-            room.ai_processing_vid = None
-        if ok:
-            print(f"[AI Demucs] Ready: {video_id}_inst.mp4")
+        async with _ai_semaphore:
+            room.ai_processing_vid = video_id
             await broadcast_state()
-            await broadcast({"type": "ai_inst_ready", "video_id": video_id})
-            await broadcast(
-                {
-                    "type": "toast",
-                    "text": "✨ AI 純伴奏分離完成！已切換為 100% 滿音量純伴奏模式！",
-                }
+            is_cpu = _demucs_device == "cpu" or (os.name == "posix" and os.uname().sysname == "Linux" and not os.path.exists("/dev/nvidia0"))
+            toast_msg = (
+                "🤖 Pi CPU 正在背景分離純伴奏（限 2 核心防卡頓，約需數分鐘，完成後永久快取並自動切換）..."
+                if is_cpu
+                else "🤖 AI 正在深度分離純伴奏（約需 25 秒，完成後自動切換）..."
             )
-        else:
-            room.vocal_cut = False
-            await broadcast_state()
-            await broadcast(
-                {
-                    "type": "toast",
-                    "text": "⚠️ AI 去人聲處理失敗，維持原唱播放",
-                }
-            )
+            await broadcast({"type": "toast", "text": toast_msg})
+            loop = asyncio.get_event_loop()
+            ok = await loop.run_in_executor(None, run_ai_vocal_removal_sync, video_id)
+            if room.ai_processing_vid == video_id:
+                room.ai_processing_vid = None
+            if ok:
+                print(f"[AI Demucs] Ready: {video_id}_inst.mp4")
+                await broadcast_state()
+                await broadcast({"type": "ai_inst_ready", "video_id": video_id})
+                await broadcast(
+                    {
+                        "type": "toast",
+                        "text": "✨ AI 純伴奏分離完成！已切換為 100% 滿音量純伴奏模式！",
+                    }
+                )
+            else:
+                room.vocal_cut = False
+                await broadcast_state()
+                await broadcast(
+                    {
+                        "type": "toast",
+                        "text": "⚠️ AI 去人聲處理失敗，維持原唱播放",
+                    }
+                )
 
     ai_tasks[video_id] = asyncio.create_task(_ai_worker())
 
